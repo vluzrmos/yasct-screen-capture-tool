@@ -43,11 +43,11 @@ Escrita em Rust nativo com **Win32 + Direct2D + DirectWrite + WIC + WinRT** (~81
 
 ---
 
-## Texto com Seletor de Fontes e Zoom sem Deslocamento
+## Texto com Seletor de Fontes e Redimensionamento Vetorial
 
 <div align="center">
 
-![Seletor de fontes com filtro, prévia ao vivo e zoom sem deslocamento](assets/demo-fonts-zoom.gif)
+![Seletor de fontes com filtro, prévia ao vivo e redimensionamento vetorial do texto](assets/demo-fonts-zoom.gif)
 
 </div>
 
@@ -146,7 +146,7 @@ cargo test
 │   ├── app.ico              # Ícone multi-resolução embutido no .exe
 │   ├── icon.png             # Ícone 256×256 para documentação
 │   ├── demo-capture.gif     # Demonstração de captura, formas e redimensionamento
-│   ├── demo-fonts-zoom.gif  # Demonstração de filtro de fontes e zoom 1:1
+│   ├── demo-fonts-zoom.gif  # Demonstração de filtro de fontes e redimensionamento vetorial
 │   └── demo-qr-ocr.gif      # Demonstração de leitura de QR Code e OCR offline
 ├── src/
 │   ├── main.rs              # Ponto de entrada, DPI PerMonitorV2, WinRT STA e instância única
