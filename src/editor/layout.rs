@@ -275,7 +275,6 @@ pub fn compute_layout(
         (ToolButtonId::Tool(ToolKind::Star), ToolKind::Star.tooltip(fills.star)),
         (ToolButtonId::Tool(ToolKind::Heart), ToolKind::Heart.tooltip(fills.heart)),
         (ToolButtonId::Tool(ToolKind::Text), ToolKind::Text.tooltip(false)),
-        (ToolButtonId::Tool(ToolKind::Crop), ToolKind::Crop.tooltip(false)),
         (ToolButtonId::QrCode, "Ler QR Code"),
     ];
     if ocr_available {

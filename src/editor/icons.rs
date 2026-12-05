@@ -148,14 +148,6 @@ pub unsafe fn draw_tool_icon(
             ToolButtonId::Tool(ToolKind::Text) => {
                 draw_centered_text(rt, dwrite, "T", bounds, 13.5, true, &brush);
             }
-            ToolButtonId::Tool(ToolKind::Crop) => {
-                let d = r * 0.85;
-                let ext = r * 0.35;
-                rt.DrawLine(pt(cx - d * 0.55, cy - d - ext), pt(cx - d * 0.55, cy + d * 0.55), &brush, 1.5, None);
-                rt.DrawLine(pt(cx - d * 0.55, cy + d * 0.55), pt(cx + d + ext, cy + d * 0.55), &brush, 1.5, None);
-                rt.DrawLine(pt(cx - d - ext, cy - d * 0.55), pt(cx + d * 0.55, cy - d * 0.55), &brush, 1.5, None);
-                rt.DrawLine(pt(cx + d * 0.55, cy - d * 0.55), pt(cx + d * 0.55, cy + d + ext), &brush, 1.5, None);
-            }
             ToolButtonId::QrCode => {
                 let s = r * 0.68;
                 let g = r * 0.22;

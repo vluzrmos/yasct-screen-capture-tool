@@ -100,12 +100,11 @@ pub enum ToolKind {
     Star,
     Heart,
     Text,
-    Crop,
 }
 
 impl ToolKind {
     pub fn shows_style_bar(self) -> bool {
-        !matches!(self, ToolKind::Select | ToolKind::Crop)
+        !matches!(self, ToolKind::Select)
     }
 
     pub fn tooltip(self, filled: bool) -> &'static str {
@@ -123,7 +122,6 @@ impl ToolKind {
             ToolKind::Heart if filled => "Coração preenchido (clique novamente para vazado)",
             ToolKind::Heart => "Coração vazado (clique novamente para preenchido)",
             ToolKind::Text => "Inserir texto",
-            ToolKind::Crop => "Recortar área",
         }
     }
 }
@@ -194,33 +192,65 @@ pub enum ResizeHandle {
     Left,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BorderHit {
+    Resize(ResizeHandle),
+    Move,
+}
+
 impl ResizeHandle {
-    pub fn hit_test(rect: RectF, pt: PointF, tol: f32) -> Option<Self> {
-        let on_l = (pt.x - rect.left).abs() <= tol;
-        let on_r = (pt.x - rect.right).abs() <= tol;
-        let on_t = (pt.y - rect.top).abs() <= tol;
-        let on_b = (pt.y - rect.bottom).abs() <= tol;
+    /// Checks only the 8 explicit handle points (4 corners + 4 edge midpoints)
+    /// and returns `BorderHit::Move` when clicking along a border edge between handle points.
+    pub fn hit_test_border(rect: RectF, pt: PointF, tol: f32) -> Option<BorderHit> {
+        let mx = (rect.left + rect.right) * 0.5;
+        let my = (rect.top + rect.bottom) * 0.5;
+        let near = |x: f32, y: f32| (pt.x - x).abs() <= tol && (pt.y - y).abs() <= tol;
+
+        // 1. Check the 8 handle points first (4 corners + 4 edge midpoints)
+        if near(rect.left, rect.top) {
+            return Some(BorderHit::Resize(Self::TopLeft));
+        }
+        if near(rect.right, rect.top) {
+            return Some(BorderHit::Resize(Self::TopRight));
+        }
+        if near(rect.left, rect.bottom) {
+            return Some(BorderHit::Resize(Self::BottomLeft));
+        }
+        if near(rect.right, rect.bottom) {
+            return Some(BorderHit::Resize(Self::BottomRight));
+        }
+        if near(mx, rect.top) {
+            return Some(BorderHit::Resize(Self::Top));
+        }
+        if near(mx, rect.bottom) {
+            return Some(BorderHit::Resize(Self::Bottom));
+        }
+        if near(rect.left, my) {
+            return Some(BorderHit::Resize(Self::Left));
+        }
+        if near(rect.right, my) {
+            return Some(BorderHit::Resize(Self::Right));
+        }
+
+        // 2. Otherwise check the 4 border edges (arestas) between handle dots -> Move!
         let in_x = pt.x >= rect.left - tol && pt.x <= rect.right + tol;
         let in_y = pt.y >= rect.top - tol && pt.y <= rect.bottom + tol;
-
-        if on_l && on_t {
-            Some(Self::TopLeft)
-        } else if on_r && on_t {
-            Some(Self::TopRight)
-        } else if on_l && on_b {
-            Some(Self::BottomLeft)
-        } else if on_r && on_b {
-            Some(Self::BottomRight)
-        } else if on_l && in_y {
-            Some(Self::Left)
-        } else if on_r && in_y {
-            Some(Self::Right)
-        } else if on_t && in_x {
-            Some(Self::Top)
-        } else if on_b && in_x {
-            Some(Self::Bottom)
+        let on_edge = ((pt.x - rect.left).abs() <= tol && in_y)
+            || ((pt.x - rect.right).abs() <= tol && in_y)
+            || ((pt.y - rect.top).abs() <= tol && in_x)
+            || ((pt.y - rect.bottom).abs() <= tol && in_x);
+        if on_edge {
+            Some(BorderHit::Move)
         } else {
             None
+        }
+    }
+
+    #[cfg(test)]
+    pub fn hit_test(rect: RectF, pt: PointF, tol: f32) -> Option<Self> {
+        match Self::hit_test_border(rect, pt, tol) {
+            Some(BorderHit::Resize(h)) => Some(h),
+            _ => None,
         }
     }
 
@@ -729,12 +759,11 @@ impl EditorDocument {
         true
     }
 
-    pub fn apply_crop(&mut self, new_sel: RectF) {
-        let clamped = new_sel.clamp_to(self.screen_bounds);
-        if clamped.width() < 8.0 || clamped.height() < 8.0 {
+    pub fn commit_selection_resize(&mut self, prev: RectF, next: RectF) {
+        let clamped = next.clamp_to(self.screen_bounds);
+        if clamped.width() < 16.0 || clamped.height() < 16.0 || clamped == prev {
             return;
         }
-        let prev = self.selection;
         self.selection = clamped;
         self.viewport.reset();
         self.undo_stack.push(HistoryEntry::ChangeSelection {
@@ -1073,5 +1102,29 @@ mod tests {
         assert_eq!(doc.annotations[0], orig);
         assert!(doc.redo());
         assert_eq!(doc.annotations[0], updated);
+    }
+
+    #[test]
+    fn resizes_selection_area_via_border_handles_with_undo_redo() {
+        let full = RectF {
+            left: 0.0,
+            top: 0.0,
+            right: 1920.0,
+            bottom: 1080.0,
+        };
+        let mut doc = EditorDocument::new(1920.0, 1080.0, full);
+        // Grab midpoint handle on right border of full-screen capture -> Resize(Right)
+        let h = ResizeHandle::hit_test(doc.selection, PointF { x: 1918.0, y: 540.0 }, 8.0);
+        assert_eq!(h, Some(ResizeHandle::Right));
+        // Grabbing edge between midpoint and corner -> Move!
+        let edge_hit = ResizeHandle::hit_test_border(doc.selection, PointF { x: 1918.0, y: 200.0 }, 8.0);
+        assert_eq!(edge_hit, Some(BorderHit::Move));
+        let trimmed = h.unwrap().apply_to_rect(full, -400.0, 0.0, 24.0, 24.0, false);
+        doc.commit_selection_resize(full, trimmed);
+        assert_eq!(doc.selection.right, 1520.0);
+        assert!(doc.undo());
+        assert_eq!(doc.selection, full);
+        assert!(doc.redo());
+        assert_eq!(doc.selection.right, 1520.0);
     }
 }

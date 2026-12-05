@@ -73,7 +73,6 @@ pub struct LiveRenderState<'a> {
     pub font_bold: bool,
     pub font_italic: bool,
     pub preview_annotation: Option<&'a Annotation>,
-    pub crop_preview_rect: Option<RectF>,
     pub text_editing: Option<(PointF, &'a str)>,
     pub font_dropdown: Option<&'a FontDropdownLayout>,
     pub font_filter: &'a str,
@@ -333,20 +332,14 @@ impl EditorRenderer {
                     draw_annotation(&rt, &self.dwrite_factory, &ann);
                 }
 
-                // Draw crop preview rectangle (in image space)
-                if let Some(crop_r) = ui.crop_preview_rect {
-                    if let Ok(crop_brush) = rt.CreateSolidColorBrush(&col(250, 204, 21, 1.0), None) {
-                        rt.DrawRectangle(&d2d_rect(crop_r), &crop_brush, 2.0 / z, None);
-                    }
-                }
-
                 rt.SetTransform(&Matrix3x2::identity());
                 rt.PopAxisAlignedClip();
 
-                // Crisp cyan selection border
+                // Crisp cyan selection border + 8 subtle resize handles on borders/corners
                 if let Ok(border_brush) = rt.CreateSolidColorBrush(&col(14, 165, 233, 1.0), None) {
                     rt.DrawRectangle(&sel_d2d, &border_brush, 2.0, None);
                 }
+                draw_selection_handles(&rt, sel, 1.0, true);
 
                 // Dimensions + Zoom badge
                 let zoom_pct = (doc.viewport.zoom * 100.0).round() as u32;

@@ -37,8 +37,8 @@ use layout::{
     compute_font_dropdown, compute_layout, filter_font_indices,
 };
 use model::{
-    Annotation, ColorRgb, EditorDocument, PRESET_COLORS, PointF, RectF, ResizeHandle, ToolKind,
-    make_circle_annotation, make_ellipse_annotation,
+    Annotation, BorderHit, ColorRgb, EditorDocument, PRESET_COLORS, PointF, RectF, ResizeHandle,
+    ToolKind, make_circle_annotation, make_ellipse_annotation,
 };
 use renderer::{
     EditorRenderer, LiveRenderState, enumerate_system_fonts, measure_text_size, render_final_bgra,
@@ -56,8 +56,9 @@ enum DragMode {
     DrawShape,
     MoveAnnotation,
     ResizeAnnotation,
+    ResizeSelection,
+    MoveSelection,
     DragFontScrollbar,
-    CropArea,
     PanViewport,
 }
 
@@ -115,6 +116,7 @@ struct EditorState<'a> {
     hovered_action: Option<ActionButtonId>,
     hovered_style: Option<StyleButtonId>,
     hovered_handle: Option<ResizeHandle>,
+    hovered_move_edge: bool,
     hovered_tooltip: Option<(PointF, String)>,
 
     status_toast: Option<String>,
@@ -331,7 +333,7 @@ impl<'a> EditorState<'a> {
                 filled: self.fills.heart,
                 fill_alpha: fa,
             }),
-            ToolKind::Select | ToolKind::Text | ToolKind::Crop => None,
+            ToolKind::Select | ToolKind::Text => None,
         }
     }
 
@@ -551,17 +553,17 @@ impl<'a> EditorState<'a> {
         self.invalidate();
     }
 
-    fn hit_test_active_handles(&self, screen_pt: PointF) -> Option<(ResizeHandle, RectF, usize)> {
+    fn hit_test_active_handles(&self, screen_pt: PointF) -> Option<(BorderHit, RectF, usize)> {
         let img_pt = self.doc.viewport.screen_to_image(screen_pt, self.doc.selection);
-        let tol = (7.0 / self.doc.viewport.zoom).clamp(4.0, 18.0);
+        let tol = (8.0 / self.doc.viewport.zoom).clamp(5.0, 18.0);
 
         if let Some(sel_idx) = self.doc.selected_annotation {
             if let Some(ann) = self.doc.annotations.get(sel_idx) {
                 let is_text = matches!(ann, Annotation::Text { .. });
                 if self.active_tool == ToolKind::Select || is_text {
                     let bb = ann.bounding_box();
-                    if let Some(h) = ResizeHandle::hit_test(bb, img_pt, tol) {
-                        return Some((h, bb, sel_idx));
+                    if let Some(hit) = ResizeHandle::hit_test_border(bb, img_pt, tol) {
+                        return Some((hit, bb, sel_idx));
                     }
                 }
             }
@@ -579,6 +581,7 @@ impl<'a> EditorState<'a> {
         self.hovered_style = None;
         self.hovered_tooltip = None;
         self.hovered_handle = None;
+        self.hovered_move_edge = false;
         self.hovered_over_dropdown = false;
 
         // Font dropdown hover (triggers live font preview on text!)
@@ -617,8 +620,16 @@ impl<'a> EditorState<'a> {
             }
         }
 
-        if let Some((h, _, _)) = self.hit_test_active_handles(pt) {
-            self.hovered_handle = Some(h);
+        if let Some((hit, _, _)) = self.hit_test_active_handles(pt) {
+            match hit {
+                BorderHit::Resize(h) => self.hovered_handle = Some(h),
+                BorderHit::Move => self.hovered_move_edge = true,
+            }
+        } else if let Some(hit) = ResizeHandle::hit_test_border(self.doc.selection, pt, 8.0) {
+            match hit {
+                BorderHit::Resize(h) => self.hovered_handle = Some(h),
+                BorderHit::Move => self.hovered_move_edge = true,
+            }
         }
     }
 
@@ -779,6 +790,7 @@ pub fn run_capture_session(tray_hwnd: HWND, screen: &CapturedScreen, mode: Captu
             hovered_action: None,
             hovered_style: None,
             hovered_handle: None,
+            hovered_move_edge: false,
             hovered_tooltip: None,
             status_toast: None,
             done: false,
@@ -870,7 +882,10 @@ unsafe extern "system" fn editor_wnd_proc(
                     }
                 } else if let Some(h) = state.resize_handle.or(state.hovered_handle) {
                     cursor_for_handle(h)
-                } else if state.drag_mode == DragMode::MoveAnnotation {
+                } else if state.drag_mode == DragMode::MoveAnnotation
+                    || state.drag_mode == DragMode::MoveSelection
+                    || state.hovered_move_edge
+                {
                     IDC_SIZEALL
                 } else if state.hovered_tool.is_some()
                     || state.hovered_action.is_some()
@@ -964,15 +979,45 @@ unsafe extern "system" fn editor_wnd_proc(
                     return 0;
                 }
 
-                // 4. Check resize handles on selected annotation!
-                if let Some((handle, orig_rect, idx)) = state.hit_test_active_handles(p) {
+                // 4. Check handles (resize) & border edges (move) on selected annotation first,
+                // then on the selection area borders!
+                if let Some((hit, orig_rect, idx)) = state.hit_test_active_handles(p) {
                     let img_pt = state.doc.viewport.screen_to_image(p, state.doc.selection);
-                    state.resize_handle = Some(handle);
-                    state.resize_orig_rect = orig_rect;
-                    state.resize_start_img = img_pt;
-                    state.resize_ann_idx = Some(idx);
-                    state.resize_orig_ann = state.doc.annotations.get(idx).cloned();
-                    state.drag_mode = DragMode::ResizeAnnotation;
+                    match hit {
+                        BorderHit::Resize(handle) => {
+                            state.resize_handle = Some(handle);
+                            state.resize_orig_rect = orig_rect;
+                            state.resize_start_img = img_pt;
+                            state.resize_ann_idx = Some(idx);
+                            state.resize_orig_ann = state.doc.annotations.get(idx).cloned();
+                            state.drag_mode = DragMode::ResizeAnnotation;
+                        }
+                        BorderHit::Move => {
+                            state.move_ann_idx = Some(idx);
+                            state.move_last_img = img_pt;
+                            state.move_total_dx = 0.0;
+                            state.move_total_dy = 0.0;
+                            state.drag_mode = DragMode::MoveAnnotation;
+                        }
+                    }
+                    SetCapture(hwnd);
+                    state.invalidate();
+                    return 0;
+                }
+                if let Some(hit) = ResizeHandle::hit_test_border(state.doc.selection, p, 8.0) {
+                    state.commit_text_if_any();
+                    state.resize_orig_rect = state.doc.selection;
+                    state.drag_start_screen = p;
+                    match hit {
+                        BorderHit::Resize(handle) => {
+                            state.resize_handle = Some(handle);
+                            state.drag_mode = DragMode::ResizeSelection;
+                        }
+                        BorderHit::Move => {
+                            state.resize_handle = None;
+                            state.drag_mode = DragMode::MoveSelection;
+                        }
+                    }
                     SetCapture(hwnd);
                     state.invalidate();
                     return 0;
@@ -1015,11 +1060,7 @@ unsafe extern "system" fn editor_wnd_proc(
                     state.drag_curr_screen = p;
                     state.drag_start_img = img_pt;
                     state.drag_curr_img = img_pt;
-                    state.drag_mode = if state.active_tool == ToolKind::Crop {
-                        DragMode::CropArea
-                    } else {
-                        DragMode::DrawShape
-                    };
+                    state.drag_mode = DragMode::DrawShape;
                     SetCapture(hwnd);
                     state.invalidate();
                 } else {
@@ -1051,10 +1092,43 @@ unsafe extern "system" fn editor_wnd_proc(
                         state.drag_curr_screen = p;
                         state.invalidate();
                     }
-                    DragMode::DrawShape | DragMode::CropArea => {
+                    DragMode::DrawShape => {
                         state.drag_curr_screen = p;
                         state.drag_curr_img =
                             state.doc.viewport.screen_to_image(p, state.doc.selection);
+                        state.invalidate();
+                    }
+                    DragMode::ResizeSelection => {
+                        let dx = p.x - state.drag_start_screen.x;
+                        let dy = p.y - state.drag_start_screen.y;
+                        let keep_aspect = is_key_down(VK_SHIFT);
+                        if let Some(handle) = state.resize_handle {
+                            let new_sel = handle
+                                .apply_to_rect(state.resize_orig_rect, dx, dy, 24.0, 24.0, keep_aspect)
+                                .clamp_to(state.doc.screen_bounds);
+                            if new_sel.width() >= 24.0 && new_sel.height() >= 24.0 {
+                                state.doc.selection = new_sel;
+                                state.doc.viewport.reset();
+                                state.invalidate();
+                            }
+                        }
+                    }
+                    DragMode::MoveSelection => {
+                        let orig = state.resize_orig_rect;
+                        let w = orig.width();
+                        let h = orig.height();
+                        let bounds = state.doc.screen_bounds;
+                        let max_l = (bounds.right - w).max(bounds.left);
+                        let max_t = (bounds.bottom - h).max(bounds.top);
+                        let new_l = (orig.left + (p.x - state.drag_start_screen.x)).clamp(bounds.left, max_l);
+                        let new_t = (orig.top + (p.y - state.drag_start_screen.y)).clamp(bounds.top, max_t);
+                        state.doc.selection = RectF {
+                            left: new_l,
+                            top: new_t,
+                            right: new_l + w,
+                            bottom: new_t + h,
+                        };
+                        state.doc.viewport.reset();
                         state.invalidate();
                     }
                     DragMode::MoveAnnotation => {
@@ -1116,12 +1190,14 @@ unsafe extern "system" fn editor_wnd_proc(
                         let prev_s = state.hovered_style;
                         let prev_f = state.hovered_font_idx;
                         let prev_h = state.hovered_handle;
+                        let prev_me = state.hovered_move_edge;
                         state.update_hover(p);
                         if prev_t != state.hovered_tool
                             || prev_a != state.hovered_action
                             || prev_s != state.hovered_style
                             || prev_f != state.hovered_font_idx
                             || prev_h != state.hovered_handle
+                            || prev_me != state.hovered_move_edge
                             || prev_tip.as_ref().map(|t| &t.1)
                                 != state.hovered_tooltip.as_ref().map(|t| &t.1)
                         {
@@ -1190,12 +1266,11 @@ unsafe extern "system" fn editor_wnd_proc(
                         ReleaseCapture();
                         state.invalidate();
                     }
-                    DragMode::CropArea => {
-                        state.drag_curr_img =
-                            state.doc.viewport.screen_to_image(p, state.doc.selection);
-                        let new_sel =
-                            RectF::from_points(state.drag_start_img, state.drag_curr_img);
-                        state.doc.apply_crop(new_sel);
+                    DragMode::ResizeSelection | DragMode::MoveSelection => {
+                        let next_sel = state.doc.selection;
+                        let prev_sel = state.resize_orig_rect;
+                        state.doc.commit_selection_resize(prev_sel, next_sel);
+                        state.resize_handle = None;
                         state.drag_mode = DragMode::None;
                         ReleaseCapture();
                         state.invalidate();
@@ -1419,11 +1494,6 @@ unsafe extern "system" fn editor_wnd_proc(
                     None
                 };
                 let preview_ann = state.build_preview_annotation();
-                let crop_preview = if state.drag_mode == DragMode::CropArea {
-                    Some(RectF::from_points(state.drag_start_img, state.drag_curr_img))
-                } else {
-                    None
-                };
                 let text_edit_ref = state
                     .text_editing
                     .as_ref()
@@ -1451,7 +1521,6 @@ unsafe extern "system" fn editor_wnd_proc(
                     font_bold: state.font_bold,
                     font_italic: state.font_italic,
                     preview_annotation: preview_ann.as_ref(),
-                    crop_preview_rect: crop_preview,
                     text_editing: text_edit_ref,
                     font_dropdown: font_dropdown.as_ref(),
                     font_filter: &state.font_filter,

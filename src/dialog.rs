@@ -22,7 +22,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow,
-    DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA, GetClientRect,
+    DispatchMessageW, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA, GetClientRect,
     GetCursorPos, GetMessageW, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, HICON,
     IDC_ARROW, IDC_HAND, IMAGE_ICON, KillTimer, LR_DEFAULTCOLOR, LoadCursorW, LoadImageW, MSG,
     PM_NOREMOVE, PeekMessageW, PostMessageW, RegisterClassExW, SW_SHOW, SendMessageW, SetCursor,
@@ -30,7 +30,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_APP, WM_CLOSE, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_TIMER,
     WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU,
-    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    WS_TABSTOP, WS_VISIBLE, WS_HSCROLL, WS_VSCROLL,
 };
 
 use crate::updater::{self, CURRENT_VERSION, CheckOutcome, UpdateInfo};
@@ -538,17 +538,21 @@ fn run_dialog(
         let normalized_text = normalize_crlf(selectable_content);
         let edit_text_w = to_wide(&normalized_text);
         let inset = s(10);
+        let mut edit_style = WS_CHILD
+            | WS_VISIBLE
+            | WS_TABSTOP
+            | WS_VSCROLL
+            | (ES_MULTILINE as u32)
+            | (ES_READONLY as u32)
+            | (ES_AUTOVSCROLL as u32);
+        if kind == DialogKind::Ocr {
+            edit_style |= WS_HSCROLL | (ES_AUTOHSCROLL as u32);
+        }
         let edit_hwnd = CreateWindowExW(
             0,
             edit_class.as_ptr(),
             edit_text_w.as_ptr(),
-            WS_CHILD
-                | WS_VISIBLE
-                | WS_TABSTOP
-                | WS_VSCROLL
-                | (ES_MULTILINE as u32)
-                | (ES_READONLY as u32)
-                | (ES_AUTOVSCROLL as u32),
+            edit_style,
             card_rect.left + inset,
             card_rect.top + inset,
             (card_rect.right - card_rect.left) - inset * 2,

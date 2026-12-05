@@ -27,7 +27,7 @@ Escrita em Rust nativo com **Win32 + Direct2D + DirectWrite + WIC + WinRT** (~81
   - **Selecionar / Mover / Redimensionar (`↖`):** clique em qualquer marcação sobre a imagem para selecionar, arraste para reposicionar, redimensione pelos **8 handles (bordas e cantos)** — segure **`Shift`** para manter a proporção — ou pressione **`Delete`** para remover.
   - **Formas com alternância vazado/preenchido no mesmo botão:** **Retângulo**, **Círculo (1:1)**, **Elipse**, **Estrela** e **Coração** (clique novamente no botão já ativo para alternar entre vazado e preenchido; opção rápida de opacidade `100%` / `35%`).
   - **Seta** com ponta proporcional à espessura, 3 espessuras de traço (padrão mais fina), paleta rápida e seletor de cor nativo do Windows (`ChooseColorW`).
-  - **Recortar (Crop):** útil principalmente após capturar a tela inteira para reduzir a área mantendo as marcações já feitas.
+  - **Área de captura e formas redimensionáveis/móveis:** arraste qualquer um dos **8 pontos (handles)** para redimensionar naquela direção (`Shift` mantém a proporção) ou clique na **aresta entre os pontos** (cursor de mover) para reposicionar toda a forma ou toda a área selecionada (com `Ctrl+Z` / `Ctrl+Y`).
   - **Desfazer (`Ctrl+Z`), Refazer (`Ctrl+Y`) e Limpar tudo:** todas as operações (desenhar, mover, redimensionar, trocar estilo, recortar e limpar tudo) são reversíveis.
 - **Barras flutuantes inteligentes com ícones mnemônicos e tooltips:**
   - **Ferramentas:** aparecem à **direita** da área selecionada (fora da imagem e do delimitador); se ultrapassarem a borda da tela, aparecem automaticamente **por cima da imagem**.
@@ -73,6 +73,7 @@ Escrita em Rust nativo com **Win32 + Direct2D + DirectWrite + WIC + WinRT** (~81
   - Usa o motor nativo do Windows 10/11 — **0 MB extras** no executável, **100% offline** e rápido (<150 ms).
   - O botão de OCR é exibido e habilitado **automaticamente apenas quando o `Windows.Media.Ocr` está disponível** no sistema.
   - Suporte prioritário a **Português (Brasil) `PT-BR`** e **Inglês `EN-US`** com troca instantânea de idioma direto no diálogo de resultado.
+  - **Preservação de estrutura e colunas:** reconstrói automaticamente o alinhamento horizontal de tabelas, colunas e indentação a partir das coordenadas (`BoundingRect`) de cada palavra retornada pelo motor, exibido em fonte monoespaçada (`Consolas`) com rolagem horizontal.
 - **Atualizações pelo GitHub Releases (opcional):**
   - Desativada por padrão (mantém o app **100% offline** até você optar por verificar).
   - Suporte a verificação manual ou automática em segundo plano (`ETag`), bolinha laranja no ícone da bandeja e validação de integridade **`SHA-256`** contra `SHA256SUMS.txt`.
@@ -115,7 +116,7 @@ target\release\yasct.exe
 
 ## Testes
 
-O projeto possui **19 testes automatizados** cobrindo transformações de zoom/pan, camada vetorial (hit-test, mover, redimensionar com e sem `Shift`, remover, limpar tudo, desfazer/refazer), layout inteligente sem sobreposição das barras, filtro e scrollbar do dropdown de fontes, renderização offscreen `1:1` bit-a-bit exata (Estrela, Coração, Seta e Texto), decodificação de QR Code, OCR offline ponta a ponta (`Windows.Media.Ocr`) e atualizador (`semver` / `SHA-256`):
+O projeto possui **21 testes automatizados** cobrindo transformações de zoom/pan, camada vetorial (hit-test, mover, redimensionar marcações e a própria área de captura com e sem `Shift`, remover, limpar tudo, desfazer/refazer), layout inteligente sem sobreposição das barras, filtro e scrollbar do dropdown de fontes, renderização offscreen `1:1` bit-a-bit exata (Estrela, Coração, Seta e Texto), decodificação de QR Code, OCR offline ponta a ponta com reconstrução de tabelas/colunas (`Windows.Media.Ocr`) e atualizador (`semver` / `SHA-256`):
 
 ```powershell
 cargo test

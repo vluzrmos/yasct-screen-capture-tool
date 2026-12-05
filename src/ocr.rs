@@ -128,19 +128,144 @@ pub fn recognize_bgra(
         .Lines()
         .map_err(|e| format!("Falha ao ler linhas do OCR: {e}"))?;
     let count = lines.Size().unwrap_or(0);
-    let mut out_lines = Vec::with_capacity(count as usize);
+    let mut words = Vec::new();
     for i in 0..count {
         if let Ok(line) = lines.GetAt(i) {
-            if let Ok(text) = line.Text() {
-                let s = text.to_string();
-                if !s.trim().is_empty() {
-                    out_lines.push(s);
+            if let Ok(line_words) = line.Words() {
+                let wc = line_words.Size().unwrap_or(0);
+                for j in 0..wc {
+                    if let Ok(word) = line_words.GetAt(j) {
+                        if let (Ok(txt), Ok(rect)) = (word.Text(), word.BoundingRect()) {
+                            let s = txt.to_string();
+                            if !s.trim().is_empty() {
+                                words.push(OcrWordBox {
+                                    text: s,
+                                    x: rect.X,
+                                    y: rect.Y,
+                                    width: rect.Width,
+                                    height: rect.Height,
+                                });
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
-    Ok(out_lines.join("\n"))
+    Ok(reconstruct_structured_text(&words))
+}
+
+#[derive(Debug, Clone)]
+pub struct OcrWordBox {
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Reconstructs multi-line / tabular text from OCR word bounding rectangles,
+/// preserving relative horizontal columns, indentation, and paragraph gaps at near-zero cost.
+pub fn reconstruct_structured_text(words: &[OcrWordBox]) -> String {
+    if words.is_empty() {
+        return String::new();
+    }
+
+    let mut heights: Vec<f32> = words.iter().map(|w| w.height.max(1.0)).collect();
+    heights.sort_by(|a, b| a.total_cmp(b));
+    let med_h = heights[heights.len() / 2].max(6.0);
+
+    let mut char_widths: Vec<f32> = words
+        .iter()
+        .filter_map(|w| {
+            let n = w.text.chars().count();
+            if n > 0 && w.width > 0.0 {
+                Some(w.width / n as f32)
+            } else {
+                None
+            }
+        })
+        .collect();
+    char_widths.sort_by(|a, b| a.total_cmp(b));
+    let char_w = if char_widths.is_empty() {
+        (med_h * 0.52).max(4.0)
+    } else {
+        char_widths[char_widths.len() / 2].max(3.0)
+    };
+
+    // Sort by vertical center and cluster into visual rows
+    let mut sorted: Vec<&OcrWordBox> = words.iter().collect();
+    sorted.sort_by(|a, b| {
+        let ca = a.y + a.height * 0.5;
+        let cb = b.y + b.height * 0.5;
+        ca.total_cmp(&cb)
+    });
+
+    let row_tol = med_h * 0.55;
+    let mut rows: Vec<(f32, Vec<&OcrWordBox>)> = Vec::new();
+    for w in sorted {
+        let cy = w.y + w.height * 0.5;
+        if let Some((row_cy, row_words)) = rows.last_mut() {
+            if (cy - *row_cy).abs() <= row_tol {
+                let n = row_words.len() as f32;
+                *row_cy = (*row_cy * n + cy) / (n + 1.0);
+                row_words.push(w);
+                continue;
+            }
+        }
+        rows.push((cy, vec![w]));
+    }
+
+    let min_x = words
+        .iter()
+        .map(|w| w.x)
+        .fold(f32::INFINITY, f32::min);
+
+    let mut out_lines: Vec<String> = Vec::with_capacity(rows.len());
+    let mut prev_cy: Option<f32> = None;
+
+    for (row_cy, mut row_words) in rows {
+        row_words.sort_by(|a, b| a.x.total_cmp(&b.x));
+
+        // Preserve empty line when there is a large vertical paragraph gap
+        if let Some(pcy) = prev_cy {
+            if row_cy - pcy > med_h * 1.9 {
+                out_lines.push(String::new());
+            }
+        }
+        prev_cy = Some(row_cy);
+
+        let mut line = String::new();
+        let first = row_words[0];
+        let lead_px = (first.x - min_x).max(0.0);
+        if lead_px > char_w * 1.5 {
+            let lead_spaces = ((lead_px / char_w).round() as usize).min(60);
+            for _ in 0..lead_spaces {
+                line.push(' ');
+            }
+        }
+        line.push_str(&first.text);
+        let mut cursor_x = first.x + first.width;
+
+        for w in &row_words[1..] {
+            let gap = (w.x - cursor_x).max(0.0);
+            let spaces = if gap <= char_w * 1.65 {
+                1
+            } else {
+                ((gap / char_w).round() as usize).clamp(2, 40)
+            };
+            for _ in 0..spaces {
+                line.push(' ');
+            }
+            line.push_str(&w.text);
+            cursor_x = (w.x + w.width).max(cursor_x);
+        }
+
+        out_lines.push(line);
+    }
+
+    out_lines.join("\n")
 }
 
 /// Runs OCR on the selected region and shows the modern dialog.
@@ -302,5 +427,25 @@ mod tests {
             lower.contains("captura") && lower.contains("offline"),
             "Expected OCR to recognize rendered text, got: {recognized:?}"
         );
+    }
+
+    #[test]
+    fn reconstructs_tabular_columns_and_indentation() {
+        // Simulated 2-row, 3-column table with char width = 10px, row height = 16px
+        let words = vec![
+            OcrWordBox { text: "Item".into(), x: 20.0, y: 10.0, width: 40.0, height: 16.0 },
+            OcrWordBox { text: "Qtd".into(), x: 160.0, y: 11.0, width: 30.0, height: 16.0 },
+            OcrWordBox { text: "Valor".into(), x: 260.0, y: 10.0, width: 50.0, height: 16.0 },
+            OcrWordBox { text: "Cafe".into(), x: 20.0, y: 34.0, width: 40.0, height: 16.0 },
+            OcrWordBox { text: "2".into(), x: 160.0, y: 35.0, width: 10.0, height: 16.0 },
+            OcrWordBox { text: "R$18,00".into(), x: 260.0, y: 34.0, width: 70.0, height: 16.0 },
+        ];
+        let text = reconstruct_structured_text(&words);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        // Columns should be separated by multiple spaces (preserving tabular structure)
+        assert!(lines[0].contains("Item          Qtd"));
+        assert!(lines[1].contains("Cafe          2"));
+        assert!(lines[1].ends_with("R$18,00"));
     }
 }
