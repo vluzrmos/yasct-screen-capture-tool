@@ -16,13 +16,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, PostMessageW, PostQuitMessage,
     RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow,
     SetTimer, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
-    WM_APP, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
-    WM_TIMER, WNDCLASSEXW, WS_OVERLAPPED,
+    WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_OVERLAPPED,
 };
 
 use crate::capture::{self, CaptureMode};
 use crate::dialog::{DialogKind, DialogResult, show_manual_update_dialog, show_modern_dialog};
 use crate::editor;
+use crate::hotkeys::{self, HOTKEY_ID_AREA, HOTKEY_ID_FULL, HotkeyConfig};
 use crate::ocr;
 use crate::updater::{self, CURRENT_VERSION, CheckOutcome, REPO_URL, UpdateInfo};
 use crate::win_util::{create_badged_tray_icon, create_fallback_icon, open_url, to_wide};
@@ -47,12 +48,20 @@ const IDM_CHECK_UPDATE_NOW: usize = 1004;
 const IDM_TOGGLE_AUTO_UPDATE: usize = 1005;
 const IDM_APPLY_UPDATE: usize = 1006;
 const IDM_ABOUT: usize = 1007;
+const IDM_HOTKEYS: usize = 1008;
+const IDM_TOGGLE_STARTUP: usize = 1009;
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 static AUTO_UPDATE_ENABLED: AtomicBool = AtomicBool::new(false);
+static START_WITH_WINDOWS: AtomicBool = AtomicBool::new(true);
 static UPDATE_CHECK_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static SINGLE_CLICK_PENDING: AtomicBool = AtomicBool::new(false);
 static IGNORE_NEXT_LBUTTONUP: AtomicBool = AtomicBool::new(false);
+
+static HOTKEY_CONFIG: Mutex<HotkeyConfig> = Mutex::new(HotkeyConfig {
+    area: None,
+    full: None,
+});
 
 static UPDATE_AVAILABLE: Mutex<Option<UpdateInfo>> = Mutex::new(None);
 static CACHED_ETAG: Mutex<Option<String>> = Mutex::new(None);
@@ -150,12 +159,24 @@ pub fn run_tray_app() {
             SetTimer(hwnd, TIMER_INITIAL_CHECK, INITIAL_CHECK_DELAY_MS, None);
         }
 
+        // Start with Windows (checked by default on first run)
+        let startup_enabled = updater::init_start_with_windows();
+        START_WITH_WINDOWS.store(startup_enabled, Ordering::SeqCst);
+
+        // Load user-configured global hotkeys (none pre-registered by default)
+        let hk_cfg = hotkeys::load_config();
+        if let Ok(mut guard) = HOTKEY_CONFIG.lock() {
+            *guard = hk_cfg;
+        }
+        hotkeys::apply_hotkeys(hwnd, hk_cfg);
+
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
 
+        hotkeys::unregister_all(hwnd);
         KillTimer(hwnd, TIMER_UPDATE_CHECK);
         KillTimer(hwnd, TIMER_INITIAL_CHECK);
         KillTimer(hwnd, TIMER_SINGLE_CLICK);
@@ -295,6 +316,8 @@ unsafe fn show_context_menu(hwnd: HWND) {
 
         let item_area = to_wide("Selecionar Área");
         let item_full = to_wide("Capturar Tela Inteira");
+        let item_hotkeys = to_wide("Atalhos...");
+        let item_startup = to_wide("Iniciar com o Windows");
         let item_updates_sub = to_wide("Atualizações");
         let item_check_now = to_wide("Verificar atualizações agora");
         let item_auto = to_wide("Verificar atualizações automaticamente");
@@ -303,6 +326,14 @@ unsafe fn show_context_menu(hwnd: HWND) {
 
         AppendMenuW(hmenu, MF_STRING, IDM_CAPTURE_AREA, item_area.as_ptr());
         AppendMenuW(hmenu, MF_STRING, IDM_CAPTURE_FULL, item_full.as_ptr());
+        AppendMenuW(hmenu, MF_STRING, IDM_HOTKEYS, item_hotkeys.as_ptr());
+        let startup_flags = MF_STRING
+            | if START_WITH_WINDOWS.load(Ordering::SeqCst) {
+                MF_CHECKED
+            } else {
+                MF_UNCHECKED
+            };
+        AppendMenuW(hmenu, startup_flags, IDM_TOGGLE_STARTUP, item_startup.as_ptr());
         AppendMenuW(hmenu, MF_SEPARATOR, 0, null());
 
         // Submenu "Atualizações"
@@ -498,6 +529,25 @@ fn handle_about_dialog() {
     BUSY.store(false, Ordering::SeqCst);
 }
 
+fn handle_toggle_startup(hwnd: HWND) {
+    let next = !START_WITH_WINDOWS.load(Ordering::SeqCst);
+    START_WITH_WINDOWS.store(next, Ordering::SeqCst);
+    updater::set_start_with_windows(next);
+    if next {
+        show_balloon(
+            hwnd,
+            "Iniciar com o Windows ativado",
+            "O YASCT será iniciado automaticamente junto com o Windows.",
+        );
+    } else {
+        show_balloon(
+            hwnd,
+            "Iniciar com o Windows desativado",
+            "O YASCT não será mais iniciado automaticamente.",
+        );
+    }
+}
+
 fn handle_toggle_auto_update(hwnd: HWND) {
     let next = !AUTO_UPDATE_ENABLED.load(Ordering::SeqCst);
     AUTO_UPDATE_ENABLED.store(next, Ordering::SeqCst);
@@ -522,6 +572,24 @@ fn handle_toggle_auto_update(hwnd: HWND) {
             );
         }
     }
+}
+
+fn handle_hotkeys_dialog(hwnd: HWND) {
+    if BUSY
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+
+    let current = HOTKEY_CONFIG.lock().map(|g| *g).unwrap_or_default();
+    let updated = hotkeys::show_hotkeys_dialog(hwnd, current);
+    if let Ok(mut guard) = HOTKEY_CONFIG.lock() {
+        *guard = updated;
+    }
+    hotkeys::apply_hotkeys(hwnd, updated);
+
+    BUSY.store(false, Ordering::SeqCst);
 }
 
 fn handle_capture_action(hwnd: HWND, mode: CaptureMode) {
@@ -608,11 +676,22 @@ unsafe extern "system" fn tray_wnd_proc(
                 handle_background_update_result(hwnd);
                 0
             }
+            WM_HOTKEY => {
+                let id = wparam as i32;
+                if id == HOTKEY_ID_AREA {
+                    handle_capture_action(hwnd, CaptureMode::AreaSelection);
+                } else if id == HOTKEY_ID_FULL {
+                    handle_capture_action(hwnd, CaptureMode::FullScreen);
+                }
+                0
+            }
             WM_COMMAND => {
                 let cmd = wparam & 0xFFFF;
                 match cmd {
                     IDM_CAPTURE_AREA => handle_capture_action(hwnd, CaptureMode::AreaSelection),
                     IDM_CAPTURE_FULL => handle_capture_action(hwnd, CaptureMode::FullScreen),
+                    IDM_HOTKEYS => handle_hotkeys_dialog(hwnd),
+                    IDM_TOGGLE_STARTUP => handle_toggle_startup(hwnd),
                     IDM_APPLY_UPDATE => {
                         let prefound = UPDATE_AVAILABLE.lock().ok().and_then(|g| g.clone());
                         handle_update_dialog(hwnd, prefound);

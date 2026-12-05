@@ -4,6 +4,7 @@ mod capture;
 mod dialog;
 mod editor;
 mod export;
+mod hotkeys;
 mod ocr;
 mod qr;
 mod tray;

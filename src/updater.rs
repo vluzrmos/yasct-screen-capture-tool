@@ -13,8 +13,8 @@ use windows_sys::Win32::Networking::WinHttp::{
     WinHttpSetTimeouts,
 };
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE,
-    RegCloseKey, RegCreateKeyExW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 
 use crate::win_util::to_wide;
@@ -30,6 +30,9 @@ const CHECKSUMS_ASSET_NAME: &str = "SHA256SUMS.txt";
 
 const REG_SUBKEY: &str = "Software\\YASCT";
 const REG_VALUE_AUTO_UPDATE: &str = "AutoUpdateCheck";
+const REG_VALUE_START_WITH_WINDOWS: &str = "StartWithWindows";
+const REG_RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const REG_RUN_VALUE_NAME: &str = "YASCT";
 const INTERNET_SCHEME_HTTPS: i32 = 2;
 
 #[derive(Debug, Clone)]
@@ -129,6 +132,112 @@ pub fn set_auto_update_enabled(enabled: bool) {
             std::mem::size_of::<u32>() as u32,
         );
         RegCloseKey(hkey);
+    }
+}
+
+/// Initializes and returns the "Start with Windows" state.
+/// Defaults to `true` (checked) on first run, and syncs `HKCU\...\Run\YASCT`.
+pub fn init_start_with_windows() -> bool {
+    let pref = read_start_with_windows_pref();
+    let enabled = pref.unwrap_or(true);
+    set_start_with_windows(enabled);
+    enabled
+}
+
+fn read_start_with_windows_pref() -> Option<bool> {
+    unsafe {
+        let subkey = to_wide(REG_SUBKEY);
+        let mut hkey: HKEY = null_mut();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+            return None;
+        }
+        let val_name = to_wide(REG_VALUE_START_WITH_WINDOWS);
+        let mut val_type: u32 = 0;
+        let mut data: u32 = 0;
+        let mut data_len: u32 = std::mem::size_of::<u32>() as u32;
+        let rc = RegQueryValueExW(
+            hkey,
+            val_name.as_ptr(),
+            null_mut(),
+            &mut val_type,
+            &mut data as *mut u32 as *mut u8,
+            &mut data_len,
+        );
+        RegCloseKey(hkey);
+        if rc == 0 && val_type == REG_DWORD {
+            Some(data != 0)
+        } else {
+            None
+        }
+    }
+}
+
+/// Persists the "Start with Windows" preference and updates `HKCU\...\Run\YASCT`.
+pub fn set_start_with_windows(enabled: bool) {
+    unsafe {
+        // 1. Persist preference in HKCU\Software\YASCT\StartWithWindows
+        let subkey = to_wide(REG_SUBKEY);
+        let mut hkey: HKEY = null_mut();
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            null(),
+            &mut hkey,
+            null_mut(),
+        ) == 0
+        {
+            let val_name = to_wide(REG_VALUE_START_WITH_WINDOWS);
+            let data: u32 = if enabled { 1 } else { 0 };
+            RegSetValueExW(
+                hkey,
+                val_name.as_ptr(),
+                0,
+                REG_DWORD,
+                &data as *const u32 as *const u8,
+                std::mem::size_of::<u32>() as u32,
+            );
+            RegCloseKey(hkey);
+        }
+
+        // 2. Register or remove HKCU\Software\Microsoft\Windows\CurrentVersion\Run\YASCT
+        let run_subkey = to_wide(REG_RUN_SUBKEY);
+        let mut run_key: HKEY = null_mut();
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            run_subkey.as_ptr(),
+            0,
+            null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            null(),
+            &mut run_key,
+            null_mut(),
+        ) == 0
+        {
+            let run_val = to_wide(REG_RUN_VALUE_NAME);
+            if enabled {
+                if let Ok(exe) = std::env::current_exe() {
+                    let cmd = format!("\"{}\"", exe.display());
+                    let cmd_w = to_wide(&cmd);
+                    let byte_len = (cmd_w.len() * std::mem::size_of::<u16>()) as u32;
+                    RegSetValueExW(
+                        run_key,
+                        run_val.as_ptr(),
+                        0,
+                        REG_SZ,
+                        cmd_w.as_ptr() as *const u8,
+                        byte_len,
+                    );
+                }
+            } else {
+                RegDeleteValueW(run_key, run_val.as_ptr());
+            }
+            RegCloseKey(run_key);
+        }
     }
 }
 

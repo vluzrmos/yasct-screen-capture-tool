@@ -22,7 +22,10 @@ Escrita em Rust nativo com **Win32 + Direct2D + DirectWrite + WIC + WinRT** (~81
 - **Ativação rápida no ícone da bandeja:**
   - **1 clique esquerdo:** ativa a captura por **seleção de área** (multi-monitor, congela a tela e escurece o fundo; `ESC` ou botão direito cancela).
   - **2 cliques esquerdos:** captura a **tela inteira** e abre diretamente no editor de marcações.
-  - **Clique direito:** menu com **Selecionar Área**, **Capturar Tela Inteira**, **Atualizações**, **Sobre o YASCT** e **Fechar App**.
+  - **Clique direito:** menu com **Selecionar Área**, **Capturar Tela Inteira**, **Atalhos...**, **Iniciar com o Windows** (marcado por padrão), **Atualizações**, **Sobre o YASCT** e **Fechar App**.
+- **Atalhos globais configuráveis (`Atalhos...`):**
+  - Nenhum atalho vem pré-cadastrado; configure livremente atalhos globais para **Captura de área de seleção** e **Captura de tela inteira**.
+  - Proteção dupla contra conflitos: bloqueia atalhos padrão do Windows/sistema e testa em tempo real via `RegisterHotKey`, impedindo sobrescrever qualquer atalho já em uso pelo Windows ou por outro aplicativo.
 - **Camada vetorial de anotações (qualidade SVG sem perda ao redimensionar):**
   - **Selecionar / Mover / Redimensionar (`↖`):** clique em qualquer marcação sobre a imagem para selecionar, arraste para reposicionar, redimensione pelos **8 handles (pontos)** — segure **`Shift`** para manter a proporção — ou remova individualmente clicando no **botão `×` vermelho** no canto da marcação (ou pressionando **`Delete`**).
   - **Formas com alternância vazado/preenchido no mesmo botão:** **Retângulo**, **Círculo (1:1)**, **Elipse**, **Estrela** e **Coração** (clique novamente no botão já ativo para alternar entre vazado e preenchido; opção rápida de opacidade `100%` / `35%`).
@@ -126,7 +129,7 @@ target\release\yasct.exe
 
 ## Testes
 
-O projeto possui **22 testes automatizados** cobrindo transformações de zoom/pan, camada vetorial (hit-test, mover, redimensionar marcações e a própria área de captura com e sem `Shift`, remover individualmente, limpar tudo, desfazer/refazer), layout inteligente sem sobreposição das barras, filtro e scrollbar do dropdown de fontes, renderização offscreen `1:1` bit-a-bit exata (Estrela, Coração, Seta e Texto), decodificação de QR Code, OCR offline ponta a ponta com reconstrução de tabelas/colunas (`Windows.Media.Ocr`) e atualizador (`semver` / `SHA-256`):
+O projeto possui **24 testes automatizados** cobrindo transformações de zoom/pan, camada vetorial (hit-test, mover, redimensionar marcações e a própria área de captura com e sem `Shift`, remover individualmente, limpar tudo, desfazer/refazer), layout inteligente sem sobreposição das barras, filtro e scrollbar do dropdown de fontes, renderização offscreen `1:1` bit-a-bit exata (Estrela, Coração, Seta e Texto), decodificação de QR Code, OCR offline ponta a ponta com reconstrução de tabelas/colunas (`Windows.Media.Ocr`), validação de atalhos globais e atualizador (`semver` / `SHA-256`):
 
 ```powershell
 cargo test
@@ -156,6 +159,7 @@ cargo test
 │   │   ├── icons.rs         # Ícones mnemônicos vetoriais em Direct2D
 │   │   └── renderer.rs      # Pipeline unificado Direct2D + DirectWrite + WIC offscreen 1:1
 │   ├── export.rs            # Copiar (CF_DIB + PNG), Salvar como e Share Sheet nativo WinRT
+│   ├── hotkeys.rs           # Atalhos globais (validação de conflitos Windows/apps + diálogo)
 │   ├── qr.rs                # Decodificação de QR Code (rqrr), parser Link/Wi-Fi/Texto
 │   ├── ocr.rs               # OCR offline nativo via Windows.Media.Ocr (pt-BR / en-US)
 │   ├── dialog.rs            # Janela moderna Windows 11 Dark/Fluent com tooltips
