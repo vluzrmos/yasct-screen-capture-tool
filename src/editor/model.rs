@@ -97,6 +97,8 @@ pub enum ToolKind {
     Arrow,
     Circle,
     Ellipse,
+    Star,
+    Heart,
     Text,
     Crop,
 }
@@ -108,7 +110,7 @@ impl ToolKind {
 
     pub fn tooltip(self, filled: bool) -> &'static str {
         match self {
-            ToolKind::Select => "Selecionar / Mover marcações (Del para remover)",
+            ToolKind::Select => "Selecionar / Mover / Redimensionar (Del para remover)",
             ToolKind::Rect if filled => "Retângulo preenchido (clique novamente para vazado)",
             ToolKind::Rect => "Retângulo vazado (clique novamente para preenchido)",
             ToolKind::Arrow => "Seta",
@@ -116,6 +118,10 @@ impl ToolKind {
             ToolKind::Circle => "Círculo vazado (clique novamente para preenchido)",
             ToolKind::Ellipse if filled => "Elipse preenchida (clique novamente para vazada)",
             ToolKind::Ellipse => "Elipse vazada (clique novamente para preenchida)",
+            ToolKind::Star if filled => "Estrela preenchida (clique novamente para vazada)",
+            ToolKind::Star => "Estrela vazada (clique novamente para preenchida)",
+            ToolKind::Heart if filled => "Coração preenchido (clique novamente para vazado)",
+            ToolKind::Heart => "Coração vazado (clique novamente para preenchido)",
             ToolKind::Text => "Inserir texto",
             ToolKind::Crop => "Recortar área",
         }
@@ -147,8 +153,26 @@ pub enum Annotation {
         filled: bool,
         fill_alpha: f32,
     },
+    Star {
+        rect: RectF,
+        color: ColorRgb,
+        stroke_width: f32,
+        filled: bool,
+        fill_alpha: f32,
+    },
+    Heart {
+        rect: RectF,
+        color: ColorRgb,
+        stroke_width: f32,
+        filled: bool,
+        fill_alpha: f32,
+    },
     Text {
         pos: PointF,
+        base_width: f32,
+        base_height: f32,
+        box_width: f32,
+        box_height: f32,
         content: String,
         font_family: String,
         font_size: f32,
@@ -156,6 +180,132 @@ pub enum Annotation {
         italic: bool,
         color: ColorRgb,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResizeHandle {
+    TopLeft,
+    Top,
+    TopRight,
+    Right,
+    BottomRight,
+    Bottom,
+    BottomLeft,
+    Left,
+}
+
+impl ResizeHandle {
+    pub fn hit_test(rect: RectF, pt: PointF, tol: f32) -> Option<Self> {
+        let on_l = (pt.x - rect.left).abs() <= tol;
+        let on_r = (pt.x - rect.right).abs() <= tol;
+        let on_t = (pt.y - rect.top).abs() <= tol;
+        let on_b = (pt.y - rect.bottom).abs() <= tol;
+        let in_x = pt.x >= rect.left - tol && pt.x <= rect.right + tol;
+        let in_y = pt.y >= rect.top - tol && pt.y <= rect.bottom + tol;
+
+        if on_l && on_t {
+            Some(Self::TopLeft)
+        } else if on_r && on_t {
+            Some(Self::TopRight)
+        } else if on_l && on_b {
+            Some(Self::BottomLeft)
+        } else if on_r && on_b {
+            Some(Self::BottomRight)
+        } else if on_l && in_y {
+            Some(Self::Left)
+        } else if on_r && in_y {
+            Some(Self::Right)
+        } else if on_t && in_x {
+            Some(Self::Top)
+        } else if on_b && in_x {
+            Some(Self::Bottom)
+        } else {
+            None
+        }
+    }
+
+    pub fn apply_to_rect(
+        self,
+        orig: RectF,
+        dx: f32,
+        dy: f32,
+        min_w: f32,
+        min_h: f32,
+        keep_aspect: bool,
+    ) -> RectF {
+        let mut r = orig;
+        match self {
+            Self::Left | Self::TopLeft | Self::BottomLeft => {
+                r.left = (orig.left + dx).min(orig.right - min_w);
+            }
+            Self::Right | Self::TopRight | Self::BottomRight => {
+                r.right = (orig.right + dx).max(orig.left + min_w);
+            }
+            _ => {}
+        }
+        match self {
+            Self::Top | Self::TopLeft | Self::TopRight => {
+                r.top = (orig.top + dy).min(orig.bottom - min_h);
+            }
+            Self::Bottom | Self::BottomLeft | Self::BottomRight => {
+                r.bottom = (orig.bottom + dy).max(orig.top + min_h);
+            }
+            _ => {}
+        }
+
+        if keep_aspect {
+            let aspect = (orig.width().max(1.0)) / (orig.height().max(1.0));
+            match self {
+                Self::TopLeft | Self::TopRight | Self::BottomLeft | Self::BottomRight => {
+                    let cur_w = r.width().max(min_w);
+                    let cur_h = r.height().max(min_h);
+                    let scale_w = cur_w / orig.width().max(1.0);
+                    let scale_h = cur_h / orig.height().max(1.0);
+                    let (new_w, new_h) = if (scale_w - 1.0).abs() >= (scale_h - 1.0).abs() {
+                        let w = cur_w.max(min_w).max(min_h * aspect);
+                        (w, w / aspect)
+                    } else {
+                        let h = cur_h.max(min_h).max(min_w / aspect);
+                        (h * aspect, h)
+                    };
+                    match self {
+                        Self::TopLeft => {
+                            r.left = orig.right - new_w;
+                            r.top = orig.bottom - new_h;
+                        }
+                        Self::TopRight => {
+                            r.right = orig.left + new_w;
+                            r.top = orig.bottom - new_h;
+                        }
+                        Self::BottomLeft => {
+                            r.left = orig.right - new_w;
+                            r.bottom = orig.top + new_h;
+                        }
+                        Self::BottomRight => {
+                            r.right = orig.left + new_w;
+                            r.bottom = orig.top + new_h;
+                        }
+                        _ => {}
+                    }
+                }
+                Self::Left | Self::Right => {
+                    let new_w = r.width().max(min_w).max(min_h * aspect);
+                    let new_h = new_w / aspect;
+                    let cy = (orig.top + orig.bottom) * 0.5;
+                    r.top = cy - new_h * 0.5;
+                    r.bottom = cy + new_h * 0.5;
+                }
+                Self::Top | Self::Bottom => {
+                    let new_h = r.height().max(min_h).max(min_w / aspect);
+                    let new_w = new_h * aspect;
+                    let cx = (orig.left + orig.right) * 0.5;
+                    r.left = cx - new_w * 0.5;
+                    r.right = cx + new_w * 0.5;
+                }
+            }
+        }
+        r
+    }
 }
 
 impl Annotation {
@@ -177,10 +327,65 @@ impl Annotation {
                 *cx += dx;
                 *cy += dy;
             }
+            Annotation::Star { rect, .. } | Annotation::Heart { rect, .. } => {
+                rect.left += dx;
+                rect.right += dx;
+                rect.top += dy;
+                rect.bottom += dy;
+            }
             Annotation::Text { pos, .. } => {
                 pos.x += dx;
                 pos.y += dy;
             }
+        }
+    }
+
+    pub fn resize_from(&mut self, orig: &Annotation, new_rect: RectF) {
+        match (self, orig) {
+            (Annotation::Rect { rect, .. }, _) => *rect = new_rect,
+            (Annotation::Star { rect, .. }, _) => *rect = new_rect,
+            (Annotation::Heart { rect, .. }, _) => *rect = new_rect,
+            (Annotation::Ellipse { cx, cy, rx, ry, .. }, _) => {
+                *cx = (new_rect.left + new_rect.right) * 0.5;
+                *cy = (new_rect.top + new_rect.bottom) * 0.5;
+                *rx = (new_rect.width() * 0.5).max(4.0);
+                *ry = (new_rect.height() * 0.5).max(4.0);
+            }
+            (
+                Annotation::Arrow { start, end, .. },
+                Annotation::Arrow {
+                    start: o_start,
+                    end: o_end,
+                    ..
+                },
+            ) => {
+                let obb = RectF::from_points(*o_start, *o_end);
+                let ow = obb.width().max(1.0);
+                let oh = obb.height().max(1.0);
+                let sx = (o_start.x - obb.left) / ow;
+                let sy = (o_start.y - obb.top) / oh;
+                let ex = (o_end.x - obb.left) / ow;
+                let ey = (o_end.y - obb.top) / oh;
+                start.x = new_rect.left + sx * new_rect.width();
+                start.y = new_rect.top + sy * new_rect.height();
+                end.x = new_rect.left + ex * new_rect.width();
+                end.y = new_rect.top + ey * new_rect.height();
+            }
+            (
+                Annotation::Text {
+                    pos,
+                    box_width,
+                    box_height,
+                    ..
+                },
+                _,
+            ) => {
+                pos.x = new_rect.left;
+                pos.y = new_rect.top;
+                *box_width = new_rect.width().max(30.0);
+                *box_height = new_rect.height().max(24.0);
+            }
+            _ => {}
         }
     }
 
@@ -194,27 +399,18 @@ impl Annotation {
                 right: cx + rx,
                 bottom: cy + ry,
             },
+            Annotation::Star { rect, .. } | Annotation::Heart { rect, .. } => *rect,
             Annotation::Text {
                 pos,
-                content,
-                font_size,
+                box_width,
+                box_height,
                 ..
-            } => {
-                let mut max_chars = 1usize;
-                let mut lines = 0usize;
-                for line in content.split('\n') {
-                    lines += 1;
-                    max_chars = max_chars.max(line.chars().count());
-                }
-                let est_w = (max_chars as f32 * font_size * 0.62).max(*font_size * 1.2);
-                let est_h = (lines.max(1) as f32 * font_size * 1.32).max(*font_size * 1.2);
-                RectF {
-                    left: pos.x,
-                    top: pos.y,
-                    right: pos.x + est_w,
-                    bottom: pos.y + est_h,
-                }
-            }
+            } => RectF {
+                left: pos.x,
+                top: pos.y,
+                right: pos.x + *box_width,
+                bottom: pos.y + *box_height,
+            },
         }
     }
 
@@ -280,6 +476,9 @@ impl Annotation {
                 let iy = (pt.y - cy) / (ry_s - tol).max(1.0);
                 ix * ix + iy * iy >= 1.0
             }
+            Annotation::Star { rect, .. } | Annotation::Heart { rect, .. } => {
+                rect.expanded(tolerance).contains(pt.x, pt.y)
+            }
             Annotation::Text { .. } => self.bounding_box().expanded(tolerance).contains(pt.x, pt.y),
         }
     }
@@ -302,6 +501,7 @@ fn point_to_segment_dist(p: PointF, a: PointF, b: PointF) -> f32 {
 pub enum HistoryEntry {
     AddAnnotation(Annotation),
     MoveAnnotation { index: usize, dx: f32, dy: f32 },
+    ReplaceAnnotation { index: usize, prev: Annotation, next: Annotation },
     RemoveAnnotation { index: usize, annotation: Annotation },
     ClearAll(Vec<Annotation>),
     ChangeSelection { prev: RectF, next: RectF },
@@ -488,6 +688,18 @@ impl EditorDocument {
         }
     }
 
+    pub fn commit_replace(&mut self, index: usize, prev: Annotation, next: Annotation) {
+        if index < self.annotations.len() && prev != next {
+            self.annotations[index] = next.clone();
+            self.undo_stack.push(HistoryEntry::ReplaceAnnotation {
+                index,
+                prev,
+                next,
+            });
+            self.redo_stack.clear();
+        }
+    }
+
     pub fn remove_selected(&mut self) -> bool {
         let Some(idx) = self.selected_annotation else {
             return false;
@@ -547,6 +759,12 @@ impl EditorDocument {
                     self.selected_annotation = Some(*index);
                 }
             }
+            HistoryEntry::ReplaceAnnotation { index, prev, .. } => {
+                if let Some(ann) = self.annotations.get_mut(*index) {
+                    *ann = prev.clone();
+                    self.selected_annotation = Some(*index);
+                }
+            }
             HistoryEntry::RemoveAnnotation { index, annotation } => {
                 let pos = (*index).min(self.annotations.len());
                 self.annotations.insert(pos, annotation.clone());
@@ -577,6 +795,12 @@ impl EditorDocument {
             HistoryEntry::MoveAnnotation { index, dx, dy } => {
                 if let Some(ann) = self.annotations.get_mut(*index) {
                     ann.translate(*dx, *dy);
+                    self.selected_annotation = Some(*index);
+                }
+            }
+            HistoryEntry::ReplaceAnnotation { index, next, .. } => {
+                if let Some(ann) = self.annotations.get_mut(*index) {
+                    *ann = next.clone();
                     self.selected_annotation = Some(*index);
                 }
             }
@@ -698,5 +922,156 @@ mod tests {
         assert_eq!(doc.annotations.len(), 2);
         assert!(doc.redo());
         assert!(doc.annotations.is_empty());
+    }
+
+    #[test]
+    fn resizes_text_box_and_shapes_with_undo_redo() {
+        let initial = RectF {
+            left: 0.0,
+            top: 0.0,
+            right: 1280.0,
+            bottom: 720.0,
+        };
+        let mut doc = EditorDocument::new(1280.0, 720.0, initial);
+
+        // 1. Text box resize via BottomRight handle
+        let text_ann = Annotation::Text {
+            pos: PointF { x: 100.0, y: 100.0 },
+            base_width: 200.0,
+            base_height: 60.0,
+            box_width: 200.0,
+            box_height: 60.0,
+            content: "Texto editável".into(),
+            font_family: "Segoe UI".into(),
+            font_size: 20.0,
+            bold: false,
+            italic: false,
+            color: PRESET_COLORS[0],
+        };
+        doc.push_annotation(text_ann.clone());
+        let bb = doc.annotations[0].bounding_box();
+        let handle = ResizeHandle::hit_test(bb, PointF { x: 300.0, y: 160.0 }, 8.0);
+        assert_eq!(handle, Some(ResizeHandle::BottomRight));
+
+        let resized_rect = handle.unwrap().apply_to_rect(bb, 80.0, 40.0, 30.0, 24.0, false);
+        let mut next_text = text_ann.clone();
+        next_text.resize_from(&text_ann, resized_rect);
+        doc.commit_replace(0, text_ann.clone(), next_text);
+        assert_eq!(doc.annotations[0].bounding_box().width(), 280.0);
+        assert_eq!(doc.annotations[0].bounding_box().height(), 100.0);
+
+        // Shift proportional resize preserves aspect ratio (200:60)
+        let prop_rect = handle.unwrap().apply_to_rect(bb, 100.0, 10.0, 30.0, 24.0, true);
+        let orig_ratio = bb.width() / bb.height();
+        let prop_ratio = prop_rect.width() / prop_rect.height();
+        assert!((orig_ratio - prop_ratio).abs() < 1e-3);
+
+        // Undo restores original text box size
+        assert!(doc.undo());
+        assert_eq!(doc.annotations[0].bounding_box().width(), 200.0);
+        assert!(doc.redo());
+        assert_eq!(doc.annotations[0].bounding_box().width(), 280.0);
+
+        // 2. Arrow, Star, Heart resize + hit-test
+        let arrow = Annotation::Arrow {
+            start: PointF { x: 50.0, y: 50.0 },
+            end: PointF { x: 150.0, y: 150.0 },
+            color: PRESET_COLORS[2],
+            stroke_width: 2.0,
+        };
+        let mut resized_arrow = arrow.clone();
+        resized_arrow.resize_from(
+            &arrow,
+            RectF {
+                left: 50.0,
+                top: 50.0,
+                right: 250.0,
+                bottom: 250.0,
+            },
+        );
+        assert_eq!(
+            resized_arrow,
+            Annotation::Arrow {
+                start: PointF { x: 50.0, y: 50.0 },
+                end: PointF { x: 250.0, y: 250.0 },
+                color: PRESET_COLORS[2],
+                stroke_width: 2.0,
+            }
+        );
+
+        let star = Annotation::Star {
+            rect: RectF {
+                left: 20.0,
+                top: 20.0,
+                right: 100.0,
+                bottom: 100.0,
+            },
+            color: PRESET_COLORS[3],
+            stroke_width: 2.0,
+            filled: true,
+            fill_alpha: 1.0,
+        };
+        let heart = Annotation::Heart {
+            rect: RectF {
+                left: 120.0,
+                top: 20.0,
+                right: 200.0,
+                bottom: 100.0,
+            },
+            color: PRESET_COLORS[0],
+            stroke_width: 2.0,
+            filled: false,
+            fill_alpha: 1.0,
+        };
+        assert!(star.hit_test(PointF { x: 60.0, y: 60.0 }, 4.0));
+        assert!(heart.hit_test(PointF { x: 160.0, y: 60.0 }, 4.0));
+    }
+
+    #[test]
+    fn updates_selected_text_style_with_undo_redo() {
+        let mut doc = EditorDocument::new(
+            800.0,
+            600.0,
+            RectF {
+                left: 0.0,
+                top: 0.0,
+                right: 800.0,
+                bottom: 600.0,
+            },
+        );
+        let orig = Annotation::Text {
+            pos: PointF { x: 40.0, y: 40.0 },
+            base_width: 220.0,
+            base_height: 60.0,
+            box_width: 220.0,
+            box_height: 60.0,
+            content: "YASCT".into(),
+            font_family: "Segoe UI".into(),
+            font_size: 22.0,
+            bold: false,
+            italic: false,
+            color: PRESET_COLORS[0],
+        };
+        doc.push_annotation(orig.clone());
+
+        let updated = Annotation::Text {
+            pos: PointF { x: 40.0, y: 40.0 },
+            base_width: 220.0,
+            base_height: 60.0,
+            box_width: 220.0,
+            box_height: 60.0,
+            content: "YASCT".into(),
+            font_family: "Consolas".into(),
+            font_size: 32.0,
+            bold: true,
+            italic: true,
+            color: PRESET_COLORS[4],
+        };
+        doc.commit_replace(0, orig.clone(), updated.clone());
+        assert_eq!(doc.annotations[0], updated);
+        assert!(doc.undo());
+        assert_eq!(doc.annotations[0], orig);
+        assert!(doc.redo());
+        assert_eq!(doc.annotations[0], updated);
     }
 }

@@ -137,6 +137,14 @@ pub unsafe fn draw_tool_icon(
                     rt.DrawEllipse(&ell, &brush, 1.6, None);
                 }
             }
+            ToolButtonId::Tool(ToolKind::Star) => {
+                let glyph = if fills.star { "★" } else { "☆" };
+                draw_centered_text(rt, dwrite, glyph, bounds, 14.5, false, &brush);
+            }
+            ToolButtonId::Tool(ToolKind::Heart) => {
+                let glyph = if fills.heart { "♥" } else { "♡" };
+                draw_centered_text(rt, dwrite, glyph, bounds, 14.5, false, &brush);
+            }
             ToolButtonId::Tool(ToolKind::Text) => {
                 draw_centered_text(rt, dwrite, "T", bounds, 13.5, true, &brush);
             }
@@ -177,11 +185,10 @@ pub unsafe fn draw_tool_icon(
 
 pub unsafe fn draw_action_icon(
     rt: &ID2D1RenderTarget,
-    dwrite: &IDWriteFactory,
+    _dwrite: &IDWriteFactory,
     id: ActionButtonId,
     bounds: RectF,
     color: D2D1_COLOR_F,
-    zoom_percent: u32,
 ) {
     let Ok(brush) = (unsafe { rt.CreateSolidColorBrush(&color, None) }) else {
         return;
@@ -207,29 +214,14 @@ pub unsafe fn draw_action_icon(
                 rt.DrawLine(pt(cx + r * 0.7, cy - r * 0.2), pt(cx + r * 0.2, cy + r * 0.3), &brush, 1.5, None);
             }
             ActionButtonId::ClearAll => {
-                // Trash can mnemonic icon
                 let w = r * 0.72;
                 let top_y = cy - r * 0.45;
                 let bot_y = cy + r * 0.85;
-                // Lid + handle
                 rt.DrawLine(pt(cx - w * 1.2, top_y), pt(cx + w * 1.2, top_y), &brush, 1.5, None);
                 rt.DrawLine(pt(cx - w * 0.45, top_y - r * 0.35), pt(cx + w * 0.45, top_y - r * 0.35), &brush, 1.4, None);
-                // Bin body
                 rt.DrawRectangle(&rect_f(cx - w, top_y, cx + w, bot_y), &brush, 1.4, None);
-                // Inner vertical ribs
                 rt.DrawLine(pt(cx - w * 0.35, top_y + r * 0.28), pt(cx - w * 0.35, bot_y - r * 0.22), &brush, 1.2, None);
                 rt.DrawLine(pt(cx + w * 0.35, top_y + r * 0.28), pt(cx + w * 0.35, bot_y - r * 0.22), &brush, 1.2, None);
-            }
-            ActionButtonId::ZoomOut => {
-                rt.DrawLine(pt(cx - r * 0.65, cy), pt(cx + r * 0.65, cy), &brush, 1.7, None);
-            }
-            ActionButtonId::ZoomReset => {
-                let lbl = format!("{zoom_percent}%");
-                draw_centered_text(rt, dwrite, &lbl, bounds, 10.0, true, &brush);
-            }
-            ActionButtonId::ZoomIn => {
-                rt.DrawLine(pt(cx - r * 0.65, cy), pt(cx + r * 0.65, cy), &brush, 1.7, None);
-                rt.DrawLine(pt(cx, cy - r * 0.65), pt(cx, cy + r * 0.65), &brush, 1.7, None);
             }
             ActionButtonId::Copy => {
                 let w = r * 1.15;

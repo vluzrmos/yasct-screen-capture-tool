@@ -190,7 +190,10 @@ pub fn save_image_with_dialog(
     match ext.as_str() {
         "jpg" | "jpeg" => {
             let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
-            rgb.save_with_format(&path, ImageFormat::Jpeg)
+            let mut file = std::fs::File::create(&path)
+                .map_err(|e| format!("Falha ao criar arquivo JPEG: {e}"))?;
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 95);
+            enc.encode_image(&rgb)
                 .map_err(|e| format!("Falha ao salvar JPEG: {e}"))?;
         }
         "bmp" => {

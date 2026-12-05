@@ -11,16 +11,17 @@ use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PA
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE,
-    VK_OEM_MINUS, VK_OEM_PLUS, VK_RETURN, VK_SPACE,
+    VK_OEM_MINUS, VK_OEM_PLUS, VK_RETURN, VK_SHIFT, VK_SPACE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM,
-    IDC_SIZEALL, KillTimer, LoadCursorW, MSG, PM_NOREMOVE, PeekMessageW, RegisterClassExW, SW_HIDE,
-    SW_SHOW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow,
-    TranslateMessage, WM_CHAR, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, KillTimer, LoadCursorW, MSG,
+    PM_NOREMOVE, PeekMessageW, RegisterClassExW, SW_HIDE, SW_SHOW, SetCursor, SetForegroundWindow,
+    SetTimer, SetWindowLongPtrW, ShowWindow, TranslateMessage, WM_CHAR, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 
 use crate::capture::{CaptureMode, CapturedScreen};
@@ -32,13 +33,16 @@ use crate::tray::show_balloon;
 use crate::win_util::{pick_color_dialog, to_wide};
 
 use layout::{
-    ActionButtonId, EditorLayout, ShapeFillFlags, StyleButtonId, ToolButtonId, compute_layout,
+    ActionButtonId, EditorLayout, FontDropdownLayout, ShapeFillFlags, StyleButtonId, ToolButtonId,
+    compute_font_dropdown, compute_layout, filter_font_indices,
 };
 use model::{
-    Annotation, ColorRgb, EditorDocument, PRESET_COLORS, PointF, RectF, ToolKind,
+    Annotation, ColorRgb, EditorDocument, PRESET_COLORS, PointF, RectF, ResizeHandle, ToolKind,
     make_circle_annotation, make_ellipse_annotation,
 };
-use renderer::{EditorRenderer, LiveRenderState, enumerate_system_fonts, render_final_bgra};
+use renderer::{
+    EditorRenderer, LiveRenderState, enumerate_system_fonts, measure_text_size, render_final_bgra,
+};
 
 static REGISTER_EDITOR_CLASS: Once = Once::new();
 const EDITOR_CLASS_NAME: &str = "YasctCaptureEditorOverlayClass";
@@ -51,6 +55,8 @@ enum DragMode {
     InitialAreaSelect,
     DrawShape,
     MoveAnnotation,
+    ResizeAnnotation,
+    DragFontScrollbar,
     CropArea,
     PanViewport,
 }
@@ -70,10 +76,18 @@ struct EditorState<'a> {
     drag_curr_screen: PointF,
     drag_start_img: PointF,
     drag_curr_img: PointF,
+
     move_ann_idx: Option<usize>,
     move_last_img: PointF,
     move_total_dx: f32,
     move_total_dy: f32,
+
+    resize_ann_idx: Option<usize>,
+    resize_handle: Option<ResizeHandle>,
+    resize_orig_ann: Option<Annotation>,
+    resize_orig_rect: RectF,
+    resize_start_img: PointF,
+
     last_pan_screen: PointF,
 
     active_tool: ToolKind,
@@ -88,11 +102,19 @@ struct EditorState<'a> {
     font_bold: bool,
     font_italic: bool,
 
+    font_dropdown_open: bool,
+    font_dropdown_scroll: usize,
+    font_filter: String,
+    hovered_font_idx: Option<usize>,
+    hovered_over_dropdown: bool,
+
+    /// Inline text currently being typed for insertion: `(pos_in_image_space, content)`
     text_editing: Option<(PointF, String)>,
 
     hovered_tool: Option<ToolButtonId>,
     hovered_action: Option<ActionButtonId>,
     hovered_style: Option<StyleButtonId>,
+    hovered_handle: Option<ResizeHandle>,
     hovered_tooltip: Option<(PointF, String)>,
 
     status_toast: Option<String>,
@@ -119,24 +141,135 @@ impl<'a> EditorState<'a> {
         (self.doc.viewport.zoom * 100.0).round() as u32
     }
 
+    fn selected_is_text(&self) -> bool {
+        self.text_editing.is_some()
+            || self
+                .doc
+                .selected_annotation
+                .and_then(|i| self.doc.annotations.get(i))
+                .map(|a| matches!(a, Annotation::Text { .. }))
+                .unwrap_or(false)
+    }
+
     fn compute_current_layout(&self) -> EditorLayout {
         compute_layout(
             self.doc.selection,
             self.monitor_rect,
             self.active_tool,
             self.fills,
+            self.selected_is_text(),
             self.ocr_available,
             self.zoom_percent(),
         )
     }
 
+    fn compute_current_font_dropdown(&self, layout: &EditorLayout) -> Option<FontDropdownLayout> {
+        if !self.font_dropdown_open {
+            return None;
+        }
+        let anchor = layout.font_dropdown_btn_rect?;
+        let filtered = filter_font_indices(&self.system_fonts, &self.font_filter);
+        Some(compute_font_dropdown(
+            anchor,
+            self.monitor_rect,
+            &filtered,
+            self.font_dropdown_scroll,
+        ))
+    }
+
+    fn sync_style_from_selected_text(&mut self) {
+        let Some(idx) = self.doc.selected_annotation else {
+            return;
+        };
+        let Some(Annotation::Text {
+            font_family,
+            font_size,
+            bold,
+            italic,
+            color,
+            ..
+        }) = self.doc.annotations.get(idx)
+        else {
+            return;
+        };
+        self.active_color = *color;
+        self.font_size = *font_size;
+        self.font_bold = *bold;
+        self.font_italic = *italic;
+        if let Some(fi) = self
+            .system_fonts
+            .iter()
+            .position(|f| f.eq_ignore_ascii_case(font_family))
+        {
+            self.font_idx = fi;
+        }
+    }
+
+    fn apply_style_to_selected_text(&mut self) {
+        let Some(idx) = self.doc.selected_annotation else {
+            return;
+        };
+        let Some(prev) = self.doc.annotations.get(idx).cloned() else {
+            return;
+        };
+        if let Annotation::Text {
+            pos,
+            base_width,
+            base_height,
+            box_width,
+            box_height,
+            content,
+            ..
+        } = &prev
+        {
+            let font_name = self.current_font_family().to_string();
+            let (new_bw, new_bh) = measure_text_size(
+                &self.renderer.dwrite_factory,
+                content,
+                &font_name,
+                self.font_size,
+                self.font_bold,
+                self.font_italic,
+            );
+            let sx = (*box_width / (*base_width).max(1.0)).max(0.1);
+            let sy = (*box_height / (*base_height).max(1.0)).max(0.1);
+            let next = Annotation::Text {
+                pos: *pos,
+                base_width: new_bw,
+                base_height: new_bh,
+                box_width: (new_bw * sx).max(20.0),
+                box_height: (new_bh * sy).max(16.0),
+                content: content.clone(),
+                font_family: font_name,
+                font_size: self.font_size,
+                bold: self.font_bold,
+                italic: self.font_italic,
+                color: self.active_color,
+            };
+            self.doc.commit_replace(idx, prev, next);
+        }
+    }
+
     fn commit_text_if_any(&mut self) {
         if let Some((pos, content)) = self.text_editing.take() {
             if !content.trim().is_empty() {
+                let font_name = self.current_font_family().to_string();
+                let (w, h) = measure_text_size(
+                    &self.renderer.dwrite_factory,
+                    &content,
+                    &font_name,
+                    self.font_size,
+                    self.font_bold,
+                    self.font_italic,
+                );
                 self.doc.push_annotation(Annotation::Text {
                     pos,
+                    base_width: w,
+                    base_height: h,
+                    box_width: w,
+                    box_height: h,
                     content,
-                    font_family: self.current_font_family().to_string(),
+                    font_family: font_name,
                     font_size: self.font_size,
                     bold: self.font_bold,
                     italic: self.font_italic,
@@ -184,6 +317,20 @@ impl<'a> EditorState<'a> {
                 self.fills.ellipse,
                 fa,
             )),
+            ToolKind::Star => Some(Annotation::Star {
+                rect: RectF::from_points(s, e),
+                color: self.active_color,
+                stroke_width: sw,
+                filled: self.fills.star,
+                fill_alpha: fa,
+            }),
+            ToolKind::Heart => Some(Annotation::Heart {
+                rect: RectF::from_points(s, e),
+                color: self.active_color,
+                stroke_width: sw,
+                filled: self.fills.heart,
+                fill_alpha: fa,
+            }),
             ToolKind::Select | ToolKind::Text | ToolKind::Crop => None,
         }
     }
@@ -203,15 +350,19 @@ impl<'a> EditorState<'a> {
     }
 
     fn handle_action(&mut self, action: ActionButtonId) {
+        self.font_dropdown_open = false;
+        self.hovered_font_idx = None;
         self.commit_text_if_any();
         match action {
             ActionButtonId::Undo => {
                 if self.doc.undo() {
+                    self.sync_style_from_selected_text();
                     self.invalidate();
                 }
             }
             ActionButtonId::Redo => {
                 if self.doc.redo() {
+                    self.sync_style_from_selected_text();
                     self.invalidate();
                 }
             }
@@ -219,26 +370,6 @@ impl<'a> EditorState<'a> {
                 if self.doc.clear_all_annotations() {
                     self.set_toast("Marcações limpas (Ctrl+Z para desfazer)");
                 }
-            }
-            ActionButtonId::ZoomOut => {
-                let center = PointF {
-                    x: (self.doc.selection.left + self.doc.selection.right) * 0.5,
-                    y: (self.doc.selection.top + self.doc.selection.bottom) * 0.5,
-                };
-                self.doc.viewport.zoom_at(center, self.doc.selection, 1.0 / 1.25);
-                self.invalidate();
-            }
-            ActionButtonId::ZoomReset => {
-                self.doc.viewport.reset();
-                self.invalidate();
-            }
-            ActionButtonId::ZoomIn => {
-                let center = PointF {
-                    x: (self.doc.selection.left + self.doc.selection.right) * 0.5,
-                    y: (self.doc.selection.top + self.doc.selection.bottom) * 0.5,
-                };
-                self.doc.viewport.zoom_at(center, self.doc.selection, 1.25);
-                self.invalidate();
             }
             ActionButtonId::Copy => match render_final_bgra(self.screen, &self.doc) {
                 Ok((bgra, w, h)) => match copy_image_to_clipboard(&bgra, w, h) {
@@ -289,17 +420,10 @@ impl<'a> EditorState<'a> {
                 Err(e) => self.set_toast(e),
             },
             ActionButtonId::Share => match render_final_bgra(self.screen, &self.doc) {
-                Ok((bgra, w, h)) => {
-                    // Use the overlay HWND (which is currently visible & foreground) for Share Sheet
-                    match share_image_native(self.hwnd, &bgra, w, h) {
-                        Ok(()) => {
-                            self.set_toast("Compartilhamento nativo aberto");
-                        }
-                        Err(e) => {
-                            self.set_toast(e);
-                        }
-                    }
-                }
+                Ok((bgra, w, h)) => match share_image_native(self.hwnd, &bgra, w, h) {
+                    Ok(()) => self.set_toast("Compartilhamento nativo aberto"),
+                    Err(e) => self.set_toast(e),
+                },
                 Err(e) => self.set_toast(e),
             },
             ActionButtonId::Close => {
@@ -309,19 +433,25 @@ impl<'a> EditorState<'a> {
     }
 
     fn handle_tool_button(&mut self, btn: ToolButtonId) {
+        self.font_dropdown_open = false;
+        self.hovered_font_idx = None;
         self.commit_text_if_any();
         match btn {
             ToolButtonId::Tool(t) => {
                 if self.active_tool == t {
-                    // Clicking an already-active shape tool toggles outline <-> filled!
                     match t {
                         ToolKind::Rect => self.fills.rect = !self.fills.rect,
                         ToolKind::Circle => self.fills.circle = !self.fills.circle,
                         ToolKind::Ellipse => self.fills.ellipse = !self.fills.ellipse,
+                        ToolKind::Star => self.fills.star = !self.fills.star,
+                        ToolKind::Heart => self.fills.heart = !self.fills.heart,
                         _ => {}
                     }
                 } else {
                     self.active_tool = t;
+                    if t != ToolKind::Select && t != ToolKind::Text {
+                        self.doc.selected_annotation = None;
+                    }
                 }
                 self.invalidate();
             }
@@ -363,15 +493,35 @@ impl<'a> EditorState<'a> {
 
     fn handle_style_button(&mut self, btn: StyleButtonId) {
         match btn {
+            StyleButtonId::FontDropdown => {
+                self.font_dropdown_open = !self.font_dropdown_open;
+                self.hovered_font_idx = None;
+                self.hovered_over_dropdown = false;
+                if self.font_dropdown_open {
+                    self.font_filter.clear();
+                    self.font_dropdown_scroll = self.font_idx.saturating_sub(3);
+                }
+                self.invalidate();
+                return;
+            }
+            _ => {
+                self.font_dropdown_open = false;
+                self.hovered_font_idx = None;
+            }
+        }
+
+        match btn {
             StyleButtonId::ColorSwatch(idx) => {
                 if let Some(&c) = PRESET_COLORS.get(idx) {
                     self.active_color = c;
+                    self.apply_style_to_selected_text();
                 }
             }
             StyleButtonId::CustomColor => {
                 let init = (self.active_color.r, self.active_color.g, self.active_color.b);
                 if let Some((r, g, b)) = pick_color_dialog(self.hwnd, init) {
                     self.active_color = ColorRgb::new(r, g, b);
+                    self.apply_style_to_selected_text();
                 }
             }
             StyleButtonId::StrokeWidth(idx) => {
@@ -380,34 +530,43 @@ impl<'a> EditorState<'a> {
             StyleButtonId::FillOpacityToggle => {
                 self.fill_solid = !self.fill_solid;
             }
-            StyleButtonId::FontPrev => {
-                if !self.system_fonts.is_empty() {
-                    self.font_idx = if self.font_idx == 0 {
-                        self.system_fonts.len() - 1
-                    } else {
-                        self.font_idx - 1
-                    };
-                }
-            }
-            StyleButtonId::FontNext => {
-                if !self.system_fonts.is_empty() {
-                    self.font_idx = (self.font_idx + 1) % self.system_fonts.len();
-                }
-            }
             StyleButtonId::FontSizeDown => {
                 self.font_size = (self.font_size - 2.0).clamp(10.0, 96.0);
+                self.apply_style_to_selected_text();
             }
             StyleButtonId::FontSizeUp => {
                 self.font_size = (self.font_size + 2.0).clamp(10.0, 96.0);
+                self.apply_style_to_selected_text();
             }
             StyleButtonId::BoldToggle => {
                 self.font_bold = !self.font_bold;
+                self.apply_style_to_selected_text();
             }
             StyleButtonId::ItalicToggle => {
                 self.font_italic = !self.font_italic;
+                self.apply_style_to_selected_text();
             }
+            StyleButtonId::FontDropdown => {}
         }
         self.invalidate();
+    }
+
+    fn hit_test_active_handles(&self, screen_pt: PointF) -> Option<(ResizeHandle, RectF, usize)> {
+        let img_pt = self.doc.viewport.screen_to_image(screen_pt, self.doc.selection);
+        let tol = (7.0 / self.doc.viewport.zoom).clamp(4.0, 18.0);
+
+        if let Some(sel_idx) = self.doc.selected_annotation {
+            if let Some(ann) = self.doc.annotations.get(sel_idx) {
+                let is_text = matches!(ann, Annotation::Text { .. });
+                if self.active_tool == ToolKind::Select || is_text {
+                    let bb = ann.bounding_box();
+                    if let Some(h) = ResizeHandle::hit_test(bb, img_pt, tol) {
+                        return Some((h, bb, sel_idx));
+                    }
+                }
+            }
+        }
+        None
     }
 
     fn update_hover(&mut self, pt: PointF) {
@@ -419,6 +578,22 @@ impl<'a> EditorState<'a> {
         self.hovered_action = None;
         self.hovered_style = None;
         self.hovered_tooltip = None;
+        self.hovered_handle = None;
+        self.hovered_over_dropdown = false;
+
+        // Font dropdown hover (triggers live font preview on text!)
+        if let Some(dd) = self.compute_current_font_dropdown(&layout) {
+            if dd.panel.contains(pt.x, pt.y) {
+                self.hovered_over_dropdown = true;
+                self.hovered_font_idx = dd
+                    .rows
+                    .iter()
+                    .find(|(_, r)| r.contains(pt.x, pt.y))
+                    .map(|(idx, _)| *idx);
+                return;
+            }
+        }
+        self.hovered_font_idx = None;
 
         for b in &layout.tool_buttons {
             if b.rect.contains(pt.x, pt.y) {
@@ -441,6 +616,10 @@ impl<'a> EditorState<'a> {
                 return;
             }
         }
+
+        if let Some((h, _, _)) = self.hit_test_active_handles(pt) {
+            self.hovered_handle = Some(h);
+        }
     }
 
     fn is_over_ui(&self, pt: PointF) -> bool {
@@ -448,6 +627,11 @@ impl<'a> EditorState<'a> {
             return false;
         }
         let layout = self.compute_current_layout();
+        if let Some(dd) = self.compute_current_font_dropdown(&layout) {
+            if dd.panel.contains(pt.x, pt.y) {
+                return true;
+            }
+        }
         if layout.tools_panel.contains(pt.x, pt.y) || layout.actions_panel.contains(pt.x, pt.y) {
             return true;
         }
@@ -558,12 +742,24 @@ pub fn run_capture_session(tray_hwnd: HWND, screen: &CapturedScreen, mode: Captu
             move_last_img: PointF { x: 0.0, y: 0.0 },
             move_total_dx: 0.0,
             move_total_dy: 0.0,
+            resize_ann_idx: None,
+            resize_handle: None,
+            resize_orig_ann: None,
+            resize_orig_rect: RectF {
+                left: 0.0,
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+            },
+            resize_start_img: PointF { x: 0.0, y: 0.0 },
             last_pan_screen: PointF { x: 0.0, y: 0.0 },
             active_tool: ToolKind::Rect,
             fills: ShapeFillFlags {
                 rect: false,
                 circle: false,
                 ellipse: false,
+                star: false,
+                heart: false,
             },
             active_color: PRESET_COLORS[0],
             stroke_width_idx: 0,
@@ -573,10 +769,16 @@ pub fn run_capture_session(tray_hwnd: HWND, screen: &CapturedScreen, mode: Captu
             font_size: 22.0,
             font_bold: false,
             font_italic: false,
+            font_dropdown_open: false,
+            font_dropdown_scroll: 0,
+            font_filter: String::new(),
+            hovered_font_idx: None,
+            hovered_over_dropdown: false,
             text_editing: None,
             hovered_tool: None,
             hovered_action: None,
             hovered_style: None,
+            hovered_handle: None,
             hovered_tooltip: None,
             status_toast: None,
             done: false,
@@ -623,6 +825,15 @@ unsafe fn is_key_down(vk: u16) -> bool {
     (unsafe { GetKeyState(vk as i32) } as u16 & 0x8000) != 0
 }
 
+fn cursor_for_handle(h: ResizeHandle) -> *const u16 {
+    match h {
+        ResizeHandle::Left | ResizeHandle::Right => IDC_SIZEWE,
+        ResizeHandle::Top | ResizeHandle::Bottom => IDC_SIZENS,
+        ResizeHandle::TopLeft | ResizeHandle::BottomRight => IDC_SIZENWSE,
+        ResizeHandle::TopRight | ResizeHandle::BottomLeft => IDC_SIZENESW,
+    }
+}
+
 unsafe extern "system" fn editor_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -649,6 +860,16 @@ unsafe extern "system" fn editor_wnd_proc(
             WM_SETCURSOR => {
                 let cursor_id = if state.selecting_initial {
                     IDC_CROSS
+                } else if state.drag_mode == DragMode::DragFontScrollbar {
+                    IDC_HAND
+                } else if state.hovered_over_dropdown {
+                    if state.hovered_font_idx.is_some() {
+                        IDC_HAND
+                    } else {
+                        IDC_ARROW
+                    }
+                } else if let Some(h) = state.resize_handle.or(state.hovered_handle) {
+                    cursor_for_handle(h)
                 } else if state.drag_mode == DragMode::MoveAnnotation {
                     IDC_SIZEALL
                 } else if state.hovered_tool.is_some()
@@ -677,8 +898,42 @@ unsafe extern "system" fn editor_wnd_proc(
                     return 0;
                 }
 
-                // Check UI panel clicks first
                 let layout = state.compute_current_layout();
+
+                // 1. Check Font Dropdown clicks (scrollbar track/thumb + font rows + search box)
+                if let Some(dd) = state.compute_current_font_dropdown(&layout) {
+                    if dd.panel.contains(p.x, p.y) {
+                        if let Some(track) = dd.scrollbar_track {
+                            if track.contains(p.x, p.y) {
+                                state.font_dropdown_scroll = dd.scroll_offset_for_y(p.y);
+                                state.drag_mode = DragMode::DragFontScrollbar;
+                                SetCapture(hwnd);
+                                state.invalidate();
+                                return 0;
+                            }
+                        }
+                        if let Some((idx, _)) = dd.rows.iter().find(|(_, r)| r.contains(p.x, p.y)) {
+                            state.font_idx = *idx;
+                            state.font_dropdown_open = false;
+                            state.hovered_font_idx = None;
+                            state.hovered_over_dropdown = false;
+                            state.apply_style_to_selected_text();
+                            state.invalidate();
+                        }
+                        return 0;
+                    } else if layout
+                        .font_dropdown_btn_rect
+                        .map(|r| !r.contains(p.x, p.y))
+                        .unwrap_or(true)
+                    {
+                        state.font_dropdown_open = false;
+                        state.hovered_font_idx = None;
+                        state.hovered_over_dropdown = false;
+                        state.invalidate();
+                    }
+                }
+
+                // 2. Check UI panel clicks
                 for b in &layout.tool_buttons {
                     if b.rect.contains(p.x, p.y) {
                         state.handle_tool_button(b.id);
@@ -701,7 +956,7 @@ unsafe extern "system" fn editor_wnd_proc(
                     return 0;
                 }
 
-                // Space + left drag => Pan viewport
+                // 3. Space + left drag => Pan viewport
                 if is_key_down(VK_SPACE) {
                     state.drag_mode = DragMode::PanViewport;
                     state.last_pan_screen = p;
@@ -709,14 +964,30 @@ unsafe extern "system" fn editor_wnd_proc(
                     return 0;
                 }
 
-                // Click inside selection viewport
+                // 4. Check resize handles on selected annotation!
+                if let Some((handle, orig_rect, idx)) = state.hit_test_active_handles(p) {
+                    let img_pt = state.doc.viewport.screen_to_image(p, state.doc.selection);
+                    state.resize_handle = Some(handle);
+                    state.resize_orig_rect = orig_rect;
+                    state.resize_start_img = img_pt;
+                    state.resize_ann_idx = Some(idx);
+                    state.resize_orig_ann = state.doc.annotations.get(idx).cloned();
+                    state.drag_mode = DragMode::ResizeAnnotation;
+                    SetCapture(hwnd);
+                    state.invalidate();
+                    return 0;
+                }
+
+                // 5. Click inside selection viewport
                 if state.doc.selection.contains(p.x, p.y) {
                     let img_pt = state.doc.viewport.screen_to_image(p, state.doc.selection);
+                    let tol = (8.0 / state.doc.viewport.zoom).clamp(4.0, 20.0);
+
                     if state.active_tool == ToolKind::Select {
                         state.commit_text_if_any();
-                        let tol = (8.0 / state.doc.viewport.zoom).clamp(4.0, 20.0);
                         if let Some(idx) = state.doc.hit_test_topmost(img_pt, tol) {
                             state.doc.selected_annotation = Some(idx);
+                            state.sync_style_from_selected_text();
                             state.move_ann_idx = Some(idx);
                             state.move_last_img = img_pt;
                             state.move_total_dx = 0.0;
@@ -729,14 +1000,17 @@ unsafe extern "system" fn editor_wnd_proc(
                         state.invalidate();
                         return 0;
                     }
+
                     if state.active_tool == ToolKind::Text {
                         state.commit_text_if_any();
+                        state.doc.selected_annotation = None;
                         state.text_editing = Some((img_pt, String::new()));
                         state.invalidate();
                         return 0;
                     }
 
                     state.commit_text_if_any();
+                    state.doc.selected_annotation = None;
                     state.drag_start_screen = p;
                     state.drag_curr_screen = p;
                     state.drag_start_img = img_pt;
@@ -750,6 +1024,7 @@ unsafe extern "system" fn editor_wnd_proc(
                     state.invalidate();
                 } else {
                     state.commit_text_if_any();
+                    state.doc.selected_annotation = None;
                     state.invalidate();
                 }
                 0
@@ -796,6 +1071,37 @@ unsafe extern "system" fn editor_wnd_proc(
                             }
                         }
                     }
+                    DragMode::ResizeAnnotation => {
+                        let img_pt = state.doc.viewport.screen_to_image(p, state.doc.selection);
+                        let dx = img_pt.x - state.resize_start_img.x;
+                        let dy = img_pt.y - state.resize_start_img.y;
+                        let keep_aspect = is_key_down(VK_SHIFT);
+                        if let (Some(idx), Some(handle), Some(orig)) = (
+                            state.resize_ann_idx,
+                            state.resize_handle,
+                            state.resize_orig_ann.as_ref(),
+                        ) {
+                            let new_rect = handle.apply_to_rect(
+                                state.resize_orig_rect,
+                                dx,
+                                dy,
+                                16.0,
+                                16.0,
+                                keep_aspect,
+                            );
+                            if let Some(ann) = state.doc.annotations.get_mut(idx) {
+                                ann.resize_from(orig, new_rect);
+                                state.invalidate();
+                            }
+                        }
+                    }
+                    DragMode::DragFontScrollbar => {
+                        let layout = state.compute_current_layout();
+                        if let Some(dd) = state.compute_current_font_dropdown(&layout) {
+                            state.font_dropdown_scroll = dd.scroll_offset_for_y(p.y);
+                            state.invalidate();
+                        }
+                    }
                     DragMode::PanViewport => {
                         let dx = p.x - state.last_pan_screen.x;
                         let dy = p.y - state.last_pan_screen.y;
@@ -808,10 +1114,14 @@ unsafe extern "system" fn editor_wnd_proc(
                         let prev_t = state.hovered_tool;
                         let prev_a = state.hovered_action;
                         let prev_s = state.hovered_style;
+                        let prev_f = state.hovered_font_idx;
+                        let prev_h = state.hovered_handle;
                         state.update_hover(p);
                         if prev_t != state.hovered_tool
                             || prev_a != state.hovered_action
                             || prev_s != state.hovered_style
+                            || prev_f != state.hovered_font_idx
+                            || prev_h != state.hovered_handle
                             || prev_tip.as_ref().map(|t| &t.1)
                                 != state.hovered_tooltip.as_ref().map(|t| &t.1)
                         {
@@ -833,10 +1143,8 @@ unsafe extern "system" fn editor_wnd_proc(
                         if r.width() >= 12.0 && r.height() >= 12.0 {
                             state.doc.selection = r;
                             state.selecting_initial = false;
-                            // Update monitor_rect to whichever monitor contains the selection center
                             state.invalidate();
                         } else {
-                            // Tiny click -> cancel
                             state.done = true;
                         }
                     }
@@ -856,8 +1164,28 @@ unsafe extern "system" fn editor_wnd_proc(
                     }
                     DragMode::MoveAnnotation => {
                         if let Some(idx) = state.move_ann_idx.take() {
-                            state.doc.commit_move(idx, state.move_total_dx, state.move_total_dy);
+                            state
+                                .doc
+                                .commit_move(idx, state.move_total_dx, state.move_total_dy);
                         }
+                        state.drag_mode = DragMode::None;
+                        ReleaseCapture();
+                        state.invalidate();
+                    }
+                    DragMode::ResizeAnnotation => {
+                        if let (Some(idx), Some(prev)) =
+                            (state.resize_ann_idx.take(), state.resize_orig_ann.take())
+                        {
+                            if let Some(next) = state.doc.annotations.get(idx).cloned() {
+                                state.doc.commit_replace(idx, prev, next);
+                            }
+                        }
+                        state.resize_handle = None;
+                        state.drag_mode = DragMode::None;
+                        ReleaseCapture();
+                        state.invalidate();
+                    }
+                    DragMode::DragFontScrollbar => {
                         state.drag_mode = DragMode::None;
                         ReleaseCapture();
                         state.invalidate();
@@ -886,6 +1214,10 @@ unsafe extern "system" fn editor_wnd_proc(
                         ReleaseCapture();
                     }
                     state.done = true;
+                } else if state.font_dropdown_open {
+                    state.font_dropdown_open = false;
+                    state.hovered_font_idx = None;
+                    state.invalidate();
                 } else if state.text_editing.is_some() {
                     state.text_editing = None;
                     state.invalidate();
@@ -900,6 +1232,25 @@ unsafe extern "system" fn editor_wnd_proc(
                         y: (((lparam >> 16) & 0xFFFF) as i16 as i32 - state.screen.virtual_y)
                             as f32,
                     };
+
+                    // Scroll the Font Dropdown list when open and cursor is over it!
+                    let layout = state.compute_current_layout();
+                    if let Some(dd) = state.compute_current_font_dropdown(&layout) {
+                        if dd.panel.contains(screen_pt.x, screen_pt.y) {
+                            let max_scroll = dd.total_filtered.saturating_sub(dd.visible_count);
+                            if delta > 0.0 {
+                                state.font_dropdown_scroll =
+                                    state.font_dropdown_scroll.saturating_sub(3);
+                            } else {
+                                state.font_dropdown_scroll =
+                                    (state.font_dropdown_scroll + 3).min(max_scroll);
+                            }
+                            state.update_hover(screen_pt);
+                            state.invalidate();
+                            return 0;
+                        }
+                    }
+
                     let target = if state.doc.selection.contains(screen_pt.x, screen_pt.y) {
                         screen_pt
                     } else {
@@ -915,8 +1266,19 @@ unsafe extern "system" fn editor_wnd_proc(
                 0
             }
             WM_CHAR => {
+                let ch = wparam as u32;
+                if state.font_dropdown_open {
+                    if ch >= 32 {
+                        if let Some(c) = char::from_u32(ch) {
+                            state.font_filter.push(c);
+                            state.font_dropdown_scroll = 0;
+                            state.hovered_font_idx = None;
+                            state.invalidate();
+                        }
+                    }
+                    return 0;
+                }
                 if let Some((_, ref mut text)) = state.text_editing {
-                    let ch = wparam as u32;
                     if ch >= 32 {
                         if let Some(c) = char::from_u32(ch) {
                             text.push(c);
@@ -929,6 +1291,40 @@ unsafe extern "system" fn editor_wnd_proc(
             WM_KEYDOWN => {
                 let vk = wparam as u16;
                 let ctrl = is_key_down(VK_CONTROL);
+
+                if state.font_dropdown_open {
+                    if vk == VK_BACK {
+                        state.font_filter.pop();
+                        state.font_dropdown_scroll = 0;
+                        state.hovered_font_idx = None;
+                        state.invalidate();
+                        return 0;
+                    } else if vk == VK_RETURN {
+                        let filtered = filter_font_indices(&state.system_fonts, &state.font_filter);
+                        if let Some(idx) = state.hovered_font_idx.or_else(|| filtered.first().copied())
+                        {
+                            state.font_idx = idx;
+                            state.apply_style_to_selected_text();
+                        }
+                        state.font_dropdown_open = false;
+                        state.hovered_font_idx = None;
+                        state.hovered_over_dropdown = false;
+                        state.invalidate();
+                        return 0;
+                    } else if vk == VK_ESCAPE {
+                        if !state.font_filter.is_empty() {
+                            state.font_filter.clear();
+                            state.font_dropdown_scroll = 0;
+                        } else {
+                            state.font_dropdown_open = false;
+                            state.hovered_font_idx = None;
+                            state.hovered_over_dropdown = false;
+                        }
+                        state.invalidate();
+                        return 0;
+                    }
+                    return 0;
+                }
 
                 if let Some((_, ref mut text)) = state.text_editing {
                     if vk == VK_ESCAPE {
@@ -952,7 +1348,11 @@ unsafe extern "system" fn editor_wnd_proc(
                 }
 
                 if vk == VK_ESCAPE {
-                    if state.drag_mode != DragMode::None {
+                    if state.font_dropdown_open {
+                        state.font_dropdown_open = false;
+                        state.hovered_font_idx = None;
+                        state.invalidate();
+                    } else if state.drag_mode != DragMode::None {
                         ReleaseCapture();
                         state.drag_mode = DragMode::None;
                         state.invalidate();
@@ -961,11 +1361,14 @@ unsafe extern "system" fn editor_wnd_proc(
                     }
                 } else if !state.selecting_initial && ctrl {
                     match vk {
-                        0x43 => state.handle_action(ActionButtonId::Copy),  // Ctrl+C
-                        0x53 => state.handle_action(ActionButtonId::Save),  // Ctrl+S
-                        0x5A => state.handle_action(ActionButtonId::Undo),  // Ctrl+Z
-                        0x59 => state.handle_action(ActionButtonId::Redo),  // Ctrl+Y
-                        0x30 => state.handle_action(ActionButtonId::ZoomReset), // Ctrl+0
+                        0x43 => state.handle_action(ActionButtonId::Copy),
+                        0x53 => state.handle_action(ActionButtonId::Save),
+                        0x5A => state.handle_action(ActionButtonId::Undo),
+                        0x59 => state.handle_action(ActionButtonId::Redo),
+                        0x30 => {
+                            state.doc.viewport.reset();
+                            state.invalidate();
+                        }
                         _ => {}
                     }
                 } else if !state.selecting_initial {
@@ -974,9 +1377,22 @@ unsafe extern "system" fn editor_wnd_proc(
                             state.invalidate();
                         }
                     } else if vk == VK_OEM_PLUS {
-                        state.handle_action(ActionButtonId::ZoomIn);
+                        let center = PointF {
+                            x: (state.doc.selection.left + state.doc.selection.right) * 0.5,
+                            y: (state.doc.selection.top + state.doc.selection.bottom) * 0.5,
+                        };
+                        state.doc.viewport.zoom_at(center, state.doc.selection, 1.25);
+                        state.invalidate();
                     } else if vk == VK_OEM_MINUS {
-                        state.handle_action(ActionButtonId::ZoomOut);
+                        let center = PointF {
+                            x: (state.doc.selection.left + state.doc.selection.right) * 0.5,
+                            y: (state.doc.selection.top + state.doc.selection.bottom) * 0.5,
+                        };
+                        state
+                            .doc
+                            .viewport
+                            .zoom_at(center, state.doc.selection, 1.0 / 1.25);
+                        state.invalidate();
                     }
                 }
                 0
@@ -990,6 +1406,10 @@ unsafe extern "system" fn editor_wnd_proc(
                 } else {
                     Some(state.compute_current_layout())
                 };
+                let font_dropdown = layout
+                    .as_ref()
+                    .and_then(|l| state.compute_current_font_dropdown(l));
+
                 let initial_drag_rect = if state.drag_mode == DragMode::InitialAreaSelect {
                     Some(RectF::from_points(
                         state.drag_start_screen,
@@ -1012,6 +1432,10 @@ unsafe extern "system" fn editor_wnd_proc(
                     .hovered_tooltip
                     .as_ref()
                     .map(|(p, s)| (*p, s.as_str()));
+                let preview_font = state
+                    .hovered_font_idx
+                    .and_then(|i| state.system_fonts.get(i))
+                    .map(String::as_str);
 
                 let ui = LiveRenderState {
                     selecting_initial: state.selecting_initial,
@@ -1022,12 +1446,18 @@ unsafe extern "system" fn editor_wnd_proc(
                     stroke_width_idx: state.stroke_width_idx,
                     fill_solid: state.fill_solid,
                     font_family: state.current_font_family(),
+                    preview_font_override: preview_font,
                     font_size: state.font_size,
                     font_bold: state.font_bold,
                     font_italic: state.font_italic,
                     preview_annotation: preview_ann.as_ref(),
                     crop_preview_rect: crop_preview,
                     text_editing: text_edit_ref,
+                    font_dropdown: font_dropdown.as_ref(),
+                    font_filter: &state.font_filter,
+                    system_fonts: &state.system_fonts,
+                    active_font_idx: state.font_idx,
+                    hovered_font_idx: state.hovered_font_idx,
                     hovered_tooltip: tip_ref,
                     hovered_tool: state.hovered_tool,
                     hovered_action: state.hovered_action,
@@ -1038,7 +1468,7 @@ unsafe extern "system" fn editor_wnd_proc(
                 };
                 state.renderer.paint(&state.doc, &ui);
 
-                EndPaint(hwnd, &ps);
+                EndPaint(hwnd, &mut ps);
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),

@@ -1,10 +1,16 @@
 <div align="center">
 
-<img src="assets/icon.png" alt="YASCT Icon" width="128" height="128" />
+<img src="assets/icon.png" alt="YASCT Icon" width="144" height="144" />
 
 # YASCT — Yet Another Screen Capture Tool
 
-**Ferramenta de captura de tela rápida, leve e offline em Rust puro para Windows (Direct2D + DirectWrite + WinRT).**
+**Ferramenta de captura de tela rápida, leve e 100% offline em Rust puro para a bandeja do sistema do Windows.**
+
+Escrita em Rust nativo com **Win32 + Direct2D + DirectWrite + WIC + WinRT** (~819 KB de executável, baixíssimo uso de RAM, zero dependências externas).
+
+<br />
+
+![Demonstração de captura e anotações vetoriais do YASCT](assets/demo-capture.gif)
 
 </div>
 
@@ -12,36 +18,135 @@
 
 ## Recursos
 
-- **Bandeja do Sistema (System Tray):**
-  - **1 clique esquerdo:** ativa a captura por **seleção de área** (multi-monitor e `PerMonitorV2`).
-  - **2 cliques esquerdos:** captura a **tela inteira** e abre diretamente no editor.
+- **Sempre na bandeja do sistema (System Tray):** abre silenciosamente ao lado do relógio, sem janela de console, com `PerMonitorV2` DPI awareness e proteção de instância única.
+- **Ativação rápida no ícone da bandeja:**
+  - **1 clique esquerdo:** ativa a captura por **seleção de área** (multi-monitor, congela a tela e escurece o fundo; `ESC` ou botão direito cancela).
+  - **2 cliques esquerdos:** captura a **tela inteira** e abre diretamente no editor de marcações.
   - **Clique direito:** menu com **Selecionar Área**, **Capturar Tela Inteira**, **Atualizações**, **Sobre o YASCT** e **Fechar App**.
-- **Ferramentas de Marcação Vetorial (barra à direita, com flip automático sobre a imagem se sair da tela):**
-  - Retângulo (sem preenchimento e com preenchimento)
-  - Seta
-  - Círculo 1:1 (sem preenchimento e com preenchimento)
-  - Elipse livre (sem preenchimento e com preenchimento)
-  - Texto com **fontes instaladas no Windows**, tamanho, **negrito**, *itálico* e cor (paleta + seletor nativo)
-  - Recortar área (ideal após capturar a tela inteira)
-  - **Ler QR Code** (normal, modo escuro invertido e upscale 2×, com ações inteligentes para Links, Wi-Fi `netsh` e Texto)
-  - **Detectar Texto / OCR Offline** via `Windows.Media.Ocr` (`pt-BR` e `en-US` — exibido automaticamente apenas quando disponível no Windows)
-- **Ações Nativas (barra abaixo do canto inferior, com flip automático sobre a imagem se sair da tela):**
-  - **Copiar** (`Ctrl+C`) — copia em `CF_DIB` + `PNG` para máxima compatibilidade
-  - **Salvar como arquivo** (`Ctrl+S`) — `PNG`, `JPEG`, `BMP`, `WebP`
-  - **Compartilhar** — abre o diálogo nativo de compartilhamento do Windows (`DataTransferManager`)
-  - **Desfazer / Refazer** (`Ctrl+Z` / `Ctrl+Y`)
-- **Zoom e Pan sem deslocamento:**
-  - Role o scroll do mouse (ou `+` / `-` / `Ctrl+0`) para dar zoom de `25%` a `800%`, e segure `Espaço + arrastar` ou `botão do meio` para mover.
-  - Todas as marcações ficam em coordenadas reais da imagem — dar zoom nunca desloca marcações e nunca altera o resultado final `1:1` copiado, salvo ou compartilhado.
+- **Camada vetorial de anotações (qualidade SVG sem perda ao redimensionar):**
+  - **Selecionar / Mover / Redimensionar (`↖`):** clique em qualquer marcação sobre a imagem para selecionar, arraste para reposicionar, redimensione pelos **8 handles (bordas e cantos)** — segure **`Shift`** para manter a proporção — ou pressione **`Delete`** para remover.
+  - **Formas com alternância vazado/preenchido no mesmo botão:** **Retângulo**, **Círculo (1:1)**, **Elipse**, **Estrela** e **Coração** (clique novamente no botão já ativo para alternar entre vazado e preenchido; opção rápida de opacidade `100%` / `35%`).
+  - **Seta** com ponta proporcional à espessura, 3 espessuras de traço (padrão mais fina), paleta rápida e seletor de cor nativo do Windows (`ChooseColorW`).
+  - **Recortar (Crop):** útil principalmente após capturar a tela inteira para reduzir a área mantendo as marcações já feitas.
+  - **Desfazer (`Ctrl+Z`), Refazer (`Ctrl+Y`) e Limpar tudo:** todas as operações (desenhar, mover, redimensionar, trocar estilo, recortar e limpar tudo) são reversíveis.
+- **Barras flutuantes inteligentes com ícones mnemônicos e tooltips:**
+  - **Ferramentas:** aparecem à **direita** da área selecionada (fora da imagem e do delimitador); se ultrapassarem a borda da tela, aparecem automaticamente **por cima da imagem**.
+  - **Ações:** aparecem **abaixo do canto inferior** (fora da imagem e do delimitador); se ultrapassarem a borda inferior, aparecem **por cima da imagem** sem sobrepor as ferramentas.
+- **Ações nativas do Windows:**
+  - **Copiar (`Ctrl+C`):** grava simultaneamente `CF_DIB` e formato `PNG` na área de transferência para colar em qualquer aplicativo (WhatsApp, Discord, Slack, Word, Paint, navegadores).
+  - **Salvar como arquivo (`Ctrl+S`):** diálogo nativo com suporte a `PNG`, `JPEG`, `BMP` e `WebP`.
+  - **Compartilhar:** abre o **Share Sheet nativo do Windows 10/11** (`DataTransferManager`) para compartilhar diretamente por Proximidade, E-mail, WhatsApp, Teams, etc.
 
-## Como compilar e testar
+---
+
+## Texto com Seletor de Fontes e Zoom sem Deslocamento
+
+<div align="center">
+
+![Seletor de fontes com filtro, prévia ao vivo e zoom sem deslocamento](assets/demo-fonts-zoom.gif)
+
+</div>
+
+- **Inserção de texto com fontes instaladas no Windows:**
+  - **Dropdown rolável** (scroll do mouse ou barra de rolagem clicável/arrastável) exibindo o **nome da fonte** ao lado da prévia **`Lorem ipsum`** renderizada na própria fonte.
+  - **Filtro instantâneo por digitação:** com a lista aberta, basta digitar qualquer trecho do nome da fonte para filtrar.
+  - **Prévia ao vivo sobre a imagem:** passar o mouse sobre cada fonte na lista atualiza o texto sobre a captura em tempo real antes mesmo de clicar.
+  - Suporte a **tamanho**, **negrito**, **itálico**, **cor** e **esticamento vetorial (estilo SVG)** pelas bordas/cantos (`Shift` mantém a proporção).
+- **Zoom (`25%` a `800%`) e Pan sem alterar o resultado final:**
+  - Role o **scroll do mouse** (ou `+` / `-` / `Ctrl+0`) para aproximar/afastar mantendo o ponto sob o cursor fixo; segure **`Espaço + arrastar`** ou o **botão do meio** para mover.
+  - Todas as marcações são armazenadas em coordenadas reais da imagem — dar zoom nunca desloca marcações e a exportação (**Copiar / Salvar / Compartilhar / QR / OCR**) é sempre renderizada em resolução nativa **`1:1`**.
+
+---
+
+## Leitor de QR Code e OCR Offline Integrados
+
+<div align="center">
+
+![Leitor de QR Code e OCR offline no diálogo moderno Dark/Fluent](assets/demo-qr-ocr.gif)
+
+</div>
+
+- **Ler QR Code (`rqrr`):**
+  - Decodificação robusta com fallback invertido (QR Code claro em telas em modo escuro) e upscale 2× automático para códigos pequenos.
+  - Ações inteligentes no diálogo Windows 11 Dark: **Links** (abrir no navegador), **Wi-Fi** (exibe SSID/senha e adiciona a rede direto ao Windows via `netsh wlan add profile`), **PIX / Texto / vCard** com cópia inteligente e *Salvar como*.
+- **Detectar Texto / OCR Offline (`Windows.Media.Ocr`):**
+  - Usa o motor nativo do Windows 10/11 — **0 MB extras** no executável, **100% offline** e rápido (<150 ms).
+  - O botão de OCR é exibido e habilitado **automaticamente apenas quando o `Windows.Media.Ocr` está disponível** no sistema.
+  - Suporte prioritário a **Português (Brasil) `PT-BR`** e **Inglês `EN-US`** com troca instantânea de idioma direto no diálogo de resultado.
+- **Atualizações pelo GitHub Releases (opcional):**
+  - Desativada por padrão (mantém o app **100% offline** até você optar por verificar).
+  - Suporte a verificação manual ou automática em segundo plano (`ETag`), bolinha laranja no ícone da bandeja e validação de integridade **`SHA-256`** contra `SHA256SUMS.txt`.
+
+---
+
+## Atalhos de Teclado e Mouse
+
+| Atalho | Ação |
+| --- | --- |
+| **1 clique** no ícone da bandeja | Capturar selecionando área |
+| **2 cliques** no ícone da bandeja | Capturar tela inteira |
+| **Clique direito** no ícone | Abrir menu de opções |
+| **Scroll do mouse** / `+` / `-` | Zoom centrado no cursor (`25%` – `800%`) |
+| `Ctrl+0` | Redefinir zoom para `100%` |
+| `Espaço + arrastar` ou **botão do meio** | Mover (pan) a imagem ampliada |
+| `Shift` + arrastar handle | Redimensionar mantendo a proporção |
+| `Delete` / `Backspace` | Remover marcação selecionada |
+| `Ctrl+Z` / `Ctrl+Y` | Desfazer / Refazer |
+| `Ctrl+C` | Copiar imagem final (`1:1`) |
+| `Ctrl+S` | Salvar imagem como arquivo |
+| `ESC` | Cancelar / fechar editor |
+
+---
+
+## Como compilar
+
+Requisitos: [Rust](https://rustup.rs/) (toolchain `x86_64-pc-windows-msvc`) no Windows 10 ou Windows 11.
 
 ```powershell
-# Rodar testes automatizados
-cargo test
-
-# Compilar executável otimizado
+# Compilar executável otimizado (~819 KB)
 cargo build --release
 ```
 
-Executável final: `target\release\yasct.exe`
+O executável final será gerado em:
+
+```text
+target\release\yasct.exe
+```
+
+## Testes
+
+O projeto possui **19 testes automatizados** cobrindo transformações de zoom/pan, camada vetorial (hit-test, mover, redimensionar com e sem `Shift`, remover, limpar tudo, desfazer/refazer), layout inteligente sem sobreposição das barras, filtro e scrollbar do dropdown de fontes, renderização offscreen `1:1` bit-a-bit exata (Estrela, Coração, Seta e Texto), decodificação de QR Code, OCR offline ponta a ponta (`Windows.Media.Ocr`) e atualizador (`semver` / `SHA-256`):
+
+```powershell
+cargo test
+```
+
+## Estrutura do projeto
+
+```text
+├── assets/
+│   ├── app.ico              # Ícone multi-resolução embutido no .exe
+│   ├── icon.png             # Ícone 256×256 para documentação
+│   ├── demo-capture.gif     # Demonstração de captura, formas e redimensionamento
+│   ├── demo-fonts-zoom.gif  # Demonstração de filtro de fontes e zoom 1:1
+│   └── demo-qr-ocr.gif      # Demonstração de leitura de QR Code e OCR offline
+├── src/
+│   ├── main.rs              # Ponto de entrada, DPI PerMonitorV2, WinRT STA e instância única
+│   ├── tray.rs              # Bandeja do sistema (1 clique vs 2 cliques, menu e badge de update)
+│   ├── capture.rs           # Captura da tela virtual multi-monitor (BGRA 32-bit)
+│   ├── editor/
+│   │   ├── mod.rs           # Overlay interativo, eventos de mouse/teclado e estado do editor
+│   │   ├── model.rs         # Camada vetorial, zoom/pan, handles, Shift-proporção e histórico
+│   │   ├── layout.rs        # Posicionamento inteligente das barras e dropdown de fontes
+│   │   ├── icons.rs         # Ícones mnemônicos vetoriais em Direct2D
+│   │   └── renderer.rs      # Pipeline unificado Direct2D + DirectWrite + WIC offscreen 1:1
+│   ├── export.rs            # Copiar (CF_DIB + PNG), Salvar como e Share Sheet nativo WinRT
+│   ├── qr.rs                # Decodificação de QR Code (rqrr), parser Link/Wi-Fi/Texto
+│   ├── ocr.rs               # OCR offline nativo via Windows.Media.Ocr (pt-BR / en-US)
+│   ├── dialog.rs            # Janela moderna Windows 11 Dark/Fluent com tooltips
+│   ├── updater.rs           # Verificador/instalador via GitHub Releases + WinHTTP + SHA-256
+│   └── win_util.rs          # Utilitários Win32 (clipboard, ChooseColorW, diálogos, ícones)
+├── app.manifest             # Manifesto Common-Controls v6 + PerMonitorV2
+├── build.rs                 # Incorporação do ícone, manifesto e metadados de build
+└── Cargo.toml               # Dependências e perfil release otimizado para tamanho
+```

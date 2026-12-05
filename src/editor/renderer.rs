@@ -2,12 +2,14 @@ use std::ffi::c_void;
 
 use windows::Win32::Foundation::HWND as WinHwnd;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F,
+    D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT,
+    D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
     D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-    D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
+    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_BITMAP_PROPERTIES,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
     D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT,
     D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget,
@@ -15,13 +17,13 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC,
     DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_MEASURING_MODE_NATURAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWriteCreateFactory,
-    IDWriteFactory,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWriteCreateFactory, IDWriteFactory,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory, WICBitmapCacheOnLoad,
-    WICRect,
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory, WICRect,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::core::{HSTRING, Interface};
@@ -30,7 +32,9 @@ use windows::Foundation::Numerics::Matrix3x2;
 use crate::capture::CapturedScreen;
 
 use super::icons::{draw_action_icon, draw_centered_text, draw_tool_icon};
-use super::layout::{ActionButtonId, EditorLayout, ShapeFillFlags, StyleButtonId, ToolButtonId};
+use super::layout::{
+    ActionButtonId, EditorLayout, FontDropdownLayout, ShapeFillFlags, StyleButtonId, ToolButtonId,
+};
 use super::model::{Annotation, ColorRgb, EditorDocument, PRESET_COLORS, PointF, RectF, ToolKind};
 
 fn col(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
@@ -64,12 +68,18 @@ pub struct LiveRenderState<'a> {
     pub stroke_width_idx: usize,
     pub fill_solid: bool,
     pub font_family: &'a str,
+    pub preview_font_override: Option<&'a str>,
     pub font_size: f32,
     pub font_bold: bool,
     pub font_italic: bool,
     pub preview_annotation: Option<&'a Annotation>,
     pub crop_preview_rect: Option<RectF>,
     pub text_editing: Option<(PointF, &'a str)>,
+    pub font_dropdown: Option<&'a FontDropdownLayout>,
+    pub font_filter: &'a str,
+    pub system_fonts: &'a [String],
+    pub active_font_idx: usize,
+    pub hovered_font_idx: Option<usize>,
     pub hovered_tooltip: Option<(PointF, &'a str)>,
     pub hovered_tool: Option<ToolButtonId>,
     pub hovered_action: Option<ActionButtonId>,
@@ -118,6 +128,7 @@ impl EditorRenderer {
             let target = d2d_factory
                 .CreateHwndRenderTarget(&rt_props, &hwnd_props)
                 .map_err(|e| format!("Falha ao criar HwndRenderTarget: {e}"))?;
+            target.SetDpi(96.0, 96.0);
             target.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
             let bmp_props = D2D1_BITMAP_PROPERTIES {
@@ -164,12 +175,12 @@ impl EditorRenderer {
                 bottom: self.height as f32,
             };
 
-            // 1. Draw full captured desktop background
+            // 1. Draw full captured desktop background (exact 1:1 nearest-neighbor)
             rt.DrawBitmap(
                 &self.screen_bitmap,
                 Some(&full_rect),
                 1.0,
-                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
                 None,
             );
 
@@ -187,7 +198,7 @@ impl EditorRenderer {
                             &self.screen_bitmap,
                             Some(&dr),
                             1.0,
-                            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                            D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
                             Some(&dr),
                         );
                         if let Ok(border_brush) = rt.CreateSolidColorBrush(&col(14, 165, 233, 1.0), None) {
@@ -224,45 +235,67 @@ impl EditorRenderer {
                 };
                 rt.SetTransform(&xform);
 
-                // Draw bright original pixels inside selection bounds (in image space)
+                // Draw bright original pixels inside selection bounds (crisp nearest-neighbor at >= 100%)
+                let interp = if z >= 1.0 {
+                    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+                } else {
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR
+                };
                 rt.DrawBitmap(
                     &self.screen_bitmap,
                     Some(&sel_d2d),
                     1.0,
-                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    interp,
                     Some(&sel_d2d),
                 );
 
                 // Draw all committed vector annotations in image space
-                for ann in &doc.annotations {
+                for (idx, ann) in doc.annotations.iter().enumerate() {
+                    if let (Some(sel_idx), Some(override_font)) =
+                        (doc.selected_annotation, ui.preview_font_override)
+                    {
+                        if idx == sel_idx {
+                            if let Annotation::Text {
+                                pos,
+                                base_width,
+                                base_height,
+                                box_width,
+                                box_height,
+                                content,
+                                font_size,
+                                bold,
+                                italic,
+                                color,
+                                ..
+                            } = ann
+                            {
+                                let previewed = Annotation::Text {
+                                    pos: *pos,
+                                    base_width: *base_width,
+                                    base_height: *base_height,
+                                    box_width: *box_width,
+                                    box_height: *box_height,
+                                    content: content.clone(),
+                                    font_family: override_font.to_string(),
+                                    font_size: *font_size,
+                                    bold: *bold,
+                                    italic: *italic,
+                                    color: *color,
+                                };
+                                draw_annotation(&rt, &self.dwrite_factory, &previewed);
+                                continue;
+                            }
+                        }
+                    }
                     draw_annotation(&rt, &self.dwrite_factory, ann);
                 }
 
-                // Draw selection highlight box + corner handles when an annotation is selected
-                if ui.active_tool == ToolKind::Select {
-                    if let Some(sel_idx) = doc.selected_annotation {
-                        if let Some(ann) = doc.annotations.get(sel_idx) {
-                            let bb = ann.bounding_box().expanded(5.0 / z);
-                            if let Ok(sel_b) = rt.CreateSolidColorBrush(&col(56, 189, 248, 0.95), None) {
-                                rt.DrawRectangle(&d2d_rect(bb), &sel_b, 1.5 / z, None);
-                                let hr = 3.5 / z;
-                                for &(hx, hy) in &[
-                                    (bb.left, bb.top),
-                                    (bb.right, bb.top),
-                                    (bb.left, bb.bottom),
-                                    (bb.right, bb.bottom),
-                                ] {
-                                    rt.FillRectangle(
-                                        &D2D_RECT_F {
-                                            left: hx - hr,
-                                            top: hy - hr,
-                                            right: hx + hr,
-                                            bottom: hy + hr,
-                                        },
-                                        &sel_b,
-                                    );
-                                }
-                            }
+                // Draw selection highlight box + 8 resize handles for ANY selected annotation
+                if let Some(sel_idx) = doc.selected_annotation {
+                    if let Some(ann) = doc.annotations.get(sel_idx) {
+                        let is_text = matches!(ann, Annotation::Text { .. });
+                        if ui.active_tool == ToolKind::Select || is_text {
+                            draw_selection_handles(&rt, ann.bounding_box(), z, true);
                         }
                     }
                 }
@@ -272,13 +305,26 @@ impl EditorRenderer {
                     draw_annotation(&rt, &self.dwrite_factory, prev);
                 }
 
-                // Draw inline text being typed
+                // Draw inline text being typed (grows naturally; measured on commit)
                 if let Some((pos, content)) = ui.text_editing {
                     let preview_txt = format!("{content}|");
+                    let active_font = ui.preview_font_override.unwrap_or(ui.font_family);
+                    let (mw, mh) = measure_text_size(
+                        &self.dwrite_factory,
+                        &preview_txt,
+                        active_font,
+                        ui.font_size,
+                        ui.font_bold,
+                        ui.font_italic,
+                    );
                     let ann = Annotation::Text {
                         pos,
+                        base_width: mw,
+                        base_height: mh,
+                        box_width: mw,
+                        box_height: mh,
                         content: preview_txt,
-                        font_family: ui.font_family.to_string(),
+                        font_family: active_font.to_string(),
                         font_size: ui.font_size,
                         bold: ui.font_bold,
                         italic: ui.font_italic,
@@ -308,7 +354,12 @@ impl EditorRenderer {
 
                 // Draw floating panels (Tools, Actions, Style)
                 if let Some(layout) = ui.layout {
-                    self.draw_panels(&rt, layout, ui, zoom_pct);
+                    self.draw_panels(&rt, layout, ui);
+                }
+
+                // Draw Font Dropdown list above panels when open
+                if let Some(dd) = ui.font_dropdown {
+                    self.draw_font_dropdown(&rt, dd, ui);
                 }
 
                 // Draw status toast if any
@@ -404,7 +455,6 @@ impl EditorRenderer {
         rt: &ID2D1RenderTarget,
         layout: &EditorLayout,
         ui: &LiveRenderState<'_>,
-        zoom_pct: u32,
     ) {
         unsafe {
             let Ok(panel_bg) = rt.CreateSolidColorBrush(&col(15, 23, 42, 0.94), None) else {
@@ -488,7 +538,7 @@ impl EditorRenderer {
                 } else {
                     col(226, 232, 240, 1.0)
                 };
-                draw_action_icon(rt, &self.dwrite_factory, btn.id, btn.rect, icon_col, zoom_pct);
+                draw_action_icon(rt, &self.dwrite_factory, btn.id, btn.rect, icon_col);
             }
 
             // 3. Contextual Style bar
@@ -561,17 +611,31 @@ impl EditorRenderer {
                             let lbl = if ui.fill_solid { "100%" } else { "35%" };
                             draw_centered_text(rt, &self.dwrite_factory, lbl, btn.rect, 11.0, true, &text_brush);
                         }
-                        StyleButtonId::FontPrev => {
-                            if is_hover {
+                        StyleButtonId::FontDropdown => {
+                            if ui.font_dropdown.is_some() {
                                 rt.FillRoundedRectangle(&rr, &hover_bg);
-                            }
-                            draw_centered_text(rt, &self.dwrite_factory, "‹", btn.rect, 15.0, true, &text_brush);
-                        }
-                        StyleButtonId::FontNext => {
-                            if is_hover {
+                                rt.DrawRoundedRectangle(&rr, &active_bg, 1.2, None);
+                            } else if is_hover {
                                 rt.FillRoundedRectangle(&rr, &hover_bg);
+                            } else {
+                                rt.DrawRoundedRectangle(&rr, &panel_border, 1.0, None);
                             }
-                            draw_centered_text(rt, &self.dwrite_factory, "›", btn.rect, 15.0, true, &text_brush);
+                            let display_font = ui.preview_font_override.unwrap_or(ui.font_family);
+                            let short_font: String = display_font.chars().take(18).collect();
+                            let label_rect = RectF {
+                                left: btn.rect.left + 8.0,
+                                top: btn.rect.top,
+                                right: btn.rect.right - 20.0,
+                                bottom: btn.rect.bottom,
+                            };
+                            draw_left_text(rt, &self.dwrite_factory, &short_font, "Segoe UI", 12.0, label_rect, &text_brush);
+                            let arrow_rect = RectF {
+                                left: btn.rect.right - 20.0,
+                                top: btn.rect.top,
+                                right: btn.rect.right - 2.0,
+                                bottom: btn.rect.bottom,
+                            };
+                            draw_centered_text(rt, &self.dwrite_factory, "▾", arrow_rect, 12.0, false, &muted_brush);
                         }
                         StyleButtonId::FontSizeDown => {
                             if is_hover {
@@ -604,14 +668,179 @@ impl EditorRenderer {
                     }
                 }
 
-                if let Some(fr) = layout.font_label_rect {
-                    let short_font: String = ui.font_family.chars().take(16).collect();
-                    draw_centered_text(rt, &self.dwrite_factory, &short_font, fr, 12.0, false, &text_brush);
-                }
                 if let Some(sr) = layout.font_size_rect {
                     let sz_txt = format!("{}", ui.font_size.round() as i32);
                     draw_centered_text(rt, &self.dwrite_factory, &sz_txt, sr, 12.0, true, &muted_brush);
                 }
+            }
+        }
+    }
+
+    unsafe fn draw_font_dropdown(
+        &self,
+        rt: &ID2D1RenderTarget,
+        dd: &FontDropdownLayout,
+        ui: &LiveRenderState<'_>,
+    ) {
+        unsafe {
+            let Ok(panel_bg) = rt.CreateSolidColorBrush(&col(15, 23, 42, 0.97), None) else {
+                return;
+            };
+            let Ok(panel_border) = rt.CreateSolidColorBrush(&col(51, 65, 85, 1.0), None) else {
+                return;
+            };
+            let Ok(hover_bg) = rt.CreateSolidColorBrush(&col(51, 65, 85, 0.95), None) else {
+                return;
+            };
+            let Ok(active_bg) = rt.CreateSolidColorBrush(&col(14, 165, 233, 0.28), None) else {
+                return;
+            };
+            let Ok(text_brush) = rt.CreateSolidColorBrush(&col(248, 250, 252, 1.0), None) else {
+                return;
+            };
+            let Ok(muted_brush) = rt.CreateSolidColorBrush(&col(148, 163, 184, 1.0), None) else {
+                return;
+            };
+            let Ok(scroll_brush) = rt.CreateSolidColorBrush(&col(100, 116, 139, 0.8), None) else {
+                return;
+            };
+
+            let rr = D2D1_ROUNDED_RECT {
+                rect: d2d_rect(dd.panel),
+                radiusX: 8.0,
+                radiusY: 8.0,
+            };
+            rt.FillRoundedRectangle(&rr, &panel_bg);
+            rt.DrawRoundedRectangle(&rr, &panel_border, 1.0, None);
+
+            // Filter search box at top of dropdown
+            let search_rr = D2D1_ROUNDED_RECT {
+                rect: d2d_rect(dd.search_rect),
+                radiusX: 5.0,
+                radiusY: 5.0,
+            };
+            if let Ok(search_bg) = rt.CreateSolidColorBrush(&col(30, 41, 59, 1.0), None) {
+                rt.FillRoundedRectangle(&search_rr, &search_bg);
+            }
+            if let Ok(search_border) = rt.CreateSolidColorBrush(&col(14, 165, 233, 0.8), None) {
+                rt.DrawRoundedRectangle(&search_rr, &search_border, 1.0, None);
+            }
+            let search_inner = RectF {
+                left: dd.search_rect.left + 8.0,
+                top: dd.search_rect.top,
+                right: dd.search_rect.right - 8.0,
+                bottom: dd.search_rect.bottom,
+            };
+            if ui.font_filter.is_empty() {
+                draw_left_text(
+                    rt,
+                    &self.dwrite_factory,
+                    "Digite para filtrar fontes...",
+                    "Segoe UI",
+                    11.5,
+                    search_inner,
+                    &muted_brush,
+                );
+            } else {
+                let q = format!("{}|", ui.font_filter);
+                draw_left_text(
+                    rt,
+                    &self.dwrite_factory,
+                    &q,
+                    "Segoe UI",
+                    12.0,
+                    search_inner,
+                    &text_brush,
+                );
+            }
+
+            if dd.rows.is_empty() {
+                let empty_rect = RectF {
+                    left: dd.panel.left + 10.0,
+                    top: dd.search_rect.bottom + 8.0,
+                    right: dd.panel.right - 10.0,
+                    bottom: dd.panel.bottom - 8.0,
+                };
+                draw_centered_text(
+                    rt,
+                    &self.dwrite_factory,
+                    "Nenhuma fonte encontrada",
+                    empty_rect,
+                    12.0,
+                    false,
+                    &muted_brush,
+                );
+            } else {
+                for &(font_idx, row_rect) in &dd.rows {
+                    let Some(font_name) = ui.system_fonts.get(font_idx) else {
+                        continue;
+                    };
+                    let is_hover = ui.hovered_font_idx == Some(font_idx);
+                    let is_active = ui.active_font_idx == font_idx;
+                    let row_rr = D2D1_ROUNDED_RECT {
+                        rect: d2d_rect(row_rect),
+                        radiusX: 5.0,
+                        radiusY: 5.0,
+                    };
+                    if is_hover {
+                        rt.FillRoundedRectangle(&row_rr, &hover_bg);
+                    } else if is_active {
+                        rt.FillRoundedRectangle(&row_rr, &active_bg);
+                    }
+
+                    // Left: font family name in crisp UI font
+                    let name_rect = RectF {
+                        left: row_rect.left + 8.0,
+                        top: row_rect.top,
+                        right: row_rect.left + 136.0,
+                        bottom: row_rect.bottom,
+                    };
+                    let short_name: String = font_name.chars().take(18).collect();
+                    draw_left_text(
+                        rt,
+                        &self.dwrite_factory,
+                        &short_name,
+                        "Segoe UI",
+                        11.5,
+                        name_rect,
+                        &muted_brush,
+                    );
+
+                    // Right: live "Lorem ipsum" preview rendered in that actual font!
+                    let prev_rect = RectF {
+                        left: row_rect.left + 140.0,
+                        top: row_rect.top,
+                        right: row_rect.right - 6.0,
+                        bottom: row_rect.bottom,
+                    };
+                    draw_left_text(
+                        rt,
+                        &self.dwrite_factory,
+                        "Lorem ipsum",
+                        font_name,
+                        13.0,
+                        prev_rect,
+                        &text_brush,
+                    );
+                }
+            }
+
+            // Clickable & draggable scrollbar track + thumb
+            if let (Some(track), Some(thumb)) = (dd.scrollbar_track, dd.scrollbar_thumb) {
+                if let Ok(track_bg) = rt.CreateSolidColorBrush(&col(30, 41, 59, 0.85), None) {
+                    let tr_rr = D2D1_ROUNDED_RECT {
+                        rect: d2d_rect(track),
+                        radiusX: 4.0,
+                        radiusY: 4.0,
+                    };
+                    rt.FillRoundedRectangle(&tr_rr, &track_bg);
+                }
+                let th_rr = D2D1_ROUNDED_RECT {
+                    rect: d2d_rect(thumb),
+                    radiusX: 3.5,
+                    radiusY: 3.5,
+                };
+                rt.FillRoundedRectangle(&th_rr, &scroll_brush);
             }
         }
     }
@@ -766,8 +995,30 @@ pub unsafe fn draw_annotation(
                     rt.DrawEllipse(&ell, &stroke_b, *stroke_width, None);
                 }
             }
+            Annotation::Star {
+                rect,
+                color,
+                stroke_width,
+                filled,
+                fill_alpha,
+            } => {
+                draw_star_shape(rt, *rect, *color, *stroke_width, *filled, *fill_alpha);
+            }
+            Annotation::Heart {
+                rect,
+                color,
+                stroke_width,
+                filled,
+                fill_alpha,
+            } => {
+                draw_heart_shape(rt, *rect, *color, *stroke_width, *filled, *fill_alpha);
+            }
             Annotation::Text {
                 pos,
+                base_width,
+                base_height,
+                box_width,
+                box_height,
                 content,
                 font_family,
                 font_size,
@@ -800,15 +1051,35 @@ pub unsafe fn draw_annotation(
                     return;
                 };
                 let _ = fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                 let Ok(brush) = rt.CreateSolidColorBrush(&color.to_d2d(1.0), None) else {
                     return;
                 };
+
+                // SVG-style vector stretch via Direct2D transform (100% lossless glyph scaling)
+                let sx = (*box_width / (*base_width).max(1.0)).max(0.05);
+                let sy = (*box_height / (*base_height).max(1.0)).max(0.05);
+
+                let mut prev_xform = Matrix3x2::identity();
+                rt.GetTransform(&mut prev_xform);
+
+                let local = Matrix3x2 {
+                    M11: sx,
+                    M12: 0.0,
+                    M21: 0.0,
+                    M22: sy,
+                    M31: pos.x,
+                    M32: pos.y,
+                };
+                let combined = mat_mul(local, prev_xform);
+                rt.SetTransform(&combined);
+
                 let wide: Vec<u16> = content.encode_utf16().collect();
                 let layout_rect = D2D_RECT_F {
-                    left: pos.x,
-                    top: pos.y,
-                    right: pos.x + 4096.0,
-                    bottom: pos.y + 4096.0,
+                    left: 0.0,
+                    top: 0.0,
+                    right: 4096.0,
+                    bottom: 4096.0,
                 };
                 rt.DrawText(
                     &wide,
@@ -818,6 +1089,7 @@ pub unsafe fn draw_annotation(
                     D2D1_DRAW_TEXT_OPTIONS_NONE,
                     DWRITE_MEASURING_MODE_NATURAL,
                 );
+                rt.SetTransform(&prev_xform);
             }
         }
     }
@@ -861,9 +1133,16 @@ pub fn render_final_bgra(
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
                 .map_err(|e| format!("Falha ao criar WICImagingFactory: {e}"))?;
 
+        // Initialize WIC bitmap directly from the raw captured pixels (100% bit-exact, zero resampling)
         let wic_bmp = wic
-            .CreateBitmap(out_w, out_h, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)
-            .map_err(|e| format!("Falha ao criar WICBitmap: {e}"))?;
+            .CreateBitmapFromMemory(
+                out_w,
+                out_h,
+                &GUID_WICPixelFormat32bppPBGRA,
+                dst_stride as u32,
+                &cropped,
+            )
+            .map_err(|e| format!("Falha ao criar WICBitmap a partir da captura: {e}"))?;
 
         let d2d_factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
             .map_err(|e| format!("Falha ao criar D2D1Factory offscreen: {e}"))?;
@@ -881,44 +1160,10 @@ pub fn render_final_bgra(
         let rt = d2d_factory
             .CreateWicBitmapRenderTarget(&wic_bmp, &rt_props)
             .map_err(|e| format!("Falha ao criar WicBitmapRenderTarget: {e}"))?;
+        rt.SetDpi(96.0, 96.0);
         rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-        let bmp_props = D2D1_BITMAP_PROPERTIES {
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: 96.0,
-            dpiY: 96.0,
-        };
-        let base_bmp = rt
-            .CreateBitmap(
-                D2D_SIZE_U {
-                    width: out_w,
-                    height: out_h,
-                },
-                Some(cropped.as_ptr() as *const c_void),
-                dst_stride as u32,
-                &bmp_props,
-            )
-            .map_err(|e| format!("Falha ao carregar imagem base no WIC: {e}"))?;
-
         rt.BeginDraw();
-        rt.SetTransform(&Matrix3x2::identity());
-        let dst_rect = D2D_RECT_F {
-            left: 0.0,
-            top: 0.0,
-            right: out_w as f32,
-            bottom: out_h as f32,
-        };
-        rt.DrawBitmap(
-            &base_bmp,
-            Some(&dst_rect),
-            1.0,
-            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-            None,
-        );
-
         // Translate annotations from captured-screen image space into cropped 1:1 space
         rt.SetTransform(&Matrix3x2::translation(-(x1 as f32), -(y1 as f32)));
         for ann in &doc.annotations {
@@ -999,4 +1244,385 @@ pub fn enumerate_system_fonts() -> Vec<String> {
         ];
     }
     names
+}
+
+unsafe fn draw_left_text(
+    rt: &ID2D1RenderTarget,
+    dwrite: &IDWriteFactory,
+    text: &str,
+    font_family: &str,
+    size: f32,
+    bounds: RectF,
+    brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
+) {
+    let Ok(fmt) = (unsafe {
+        dwrite.CreateTextFormat(
+            &HSTRING::from(font_family),
+            None,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            size,
+            &HSTRING::from("pt-BR"),
+        )
+    }) else {
+        return;
+    };
+    unsafe {
+        let _ = fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        rt.DrawText(
+            &wide,
+            &fmt,
+            &d2d_rect(bounds),
+            brush,
+            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
+    }
+}
+
+unsafe fn draw_selection_handles(
+    rt: &ID2D1RenderTarget,
+    bb: RectF,
+    zoom: f32,
+    with_edge_handles: bool,
+) {
+    unsafe {
+        let Ok(sel_b) = rt.CreateSolidColorBrush(&col(56, 189, 248, 0.95), None) else {
+            return;
+        };
+        let Ok(fill_b) = rt.CreateSolidColorBrush(&col(248, 250, 252, 1.0), None) else {
+            return;
+        };
+        rt.DrawRectangle(&d2d_rect(bb), &sel_b, 1.4 / zoom, None);
+        let hr = 3.5 / zoom;
+        let mx = (bb.left + bb.right) * 0.5;
+        let my = (bb.top + bb.bottom) * 0.5;
+        let mut pts = vec![
+            (bb.left, bb.top),
+            (bb.right, bb.top),
+            (bb.left, bb.bottom),
+            (bb.right, bb.bottom),
+        ];
+        if with_edge_handles {
+            pts.push((mx, bb.top));
+            pts.push((mx, bb.bottom));
+            pts.push((bb.left, my));
+            pts.push((bb.right, my));
+        }
+        for (hx, hy) in pts {
+            let r = D2D_RECT_F {
+                left: hx - hr,
+                top: hy - hr,
+                right: hx + hr,
+                bottom: hy + hr,
+            };
+            rt.FillRectangle(&r, &fill_b);
+            rt.DrawRectangle(&r, &sel_b, 1.2 / zoom, None);
+        }
+    }
+}
+
+unsafe fn draw_star_shape(
+    rt: &ID2D1RenderTarget,
+    rect: RectF,
+    color: ColorRgb,
+    stroke_width: f32,
+    filled: bool,
+    fill_alpha: f32,
+) {
+    let w = rect.width();
+    let h = rect.height();
+    if w < 2.0 || h < 2.0 {
+        return;
+    }
+    unsafe {
+        let Ok(factory) = rt.GetFactory() else {
+            return;
+        };
+        let Ok(geo) = factory.CreatePathGeometry() else {
+            return;
+        };
+        let Ok(sink) = geo.Open() else {
+            return;
+        };
+
+        let cx = (rect.left + rect.right) * 0.5;
+        let cy = (rect.top + rect.bottom) * 0.5;
+        let rx_outer = w * 0.5;
+        let ry_outer = h * 0.5;
+        let rx_inner = rx_outer * 0.40;
+        let ry_inner = ry_outer * 0.40;
+
+        let mut pts = [D2D_POINT_2F::default(); 10];
+        for i in 0..10 {
+            let angle = -std::f32::consts::FRAC_PI_2 + (i as f32) * std::f32::consts::PI / 5.0;
+            let (rx, ry) = if i % 2 == 0 {
+                (rx_outer, ry_outer)
+            } else {
+                (rx_inner, ry_inner)
+            };
+            pts[i] = pt(cx + rx * angle.cos(), cy + ry * angle.sin());
+        }
+
+        sink.BeginFigure(
+            pts[0],
+            if filled {
+                D2D1_FIGURE_BEGIN_FILLED
+            } else {
+                D2D1_FIGURE_BEGIN_HOLLOW
+            },
+        );
+        sink.AddLines(&pts[1..]);
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        if sink.Close().is_err() {
+            return;
+        }
+
+        if filled {
+            if let Ok(fb) = rt.CreateSolidColorBrush(&color.to_d2d(fill_alpha), None) {
+                rt.FillGeometry(&geo, &fb, None);
+            }
+        }
+        if let Ok(sb) = rt.CreateSolidColorBrush(&color.to_d2d(1.0), None) {
+            rt.DrawGeometry(&geo, &sb, stroke_width, None);
+        }
+    }
+}
+
+unsafe fn draw_heart_shape(
+    rt: &ID2D1RenderTarget,
+    rect: RectF,
+    color: ColorRgb,
+    stroke_width: f32,
+    filled: bool,
+    fill_alpha: f32,
+) {
+    let w = rect.width();
+    let h = rect.height();
+    if w < 2.0 || h < 2.0 {
+        return;
+    }
+    unsafe {
+        let Ok(factory) = rt.GetFactory() else {
+            return;
+        };
+        let Ok(geo) = factory.CreatePathGeometry() else {
+            return;
+        };
+        let Ok(sink) = geo.Open() else {
+            return;
+        };
+
+        let x = |f: f32| rect.left + f * w;
+        let y = |f: f32| rect.top + f * h;
+
+        let start = pt(x(0.50), y(0.28));
+        sink.BeginFigure(
+            start,
+            if filled {
+                D2D1_FIGURE_BEGIN_FILLED
+            } else {
+                D2D1_FIGURE_BEGIN_HOLLOW
+            },
+        );
+        // Right lobe down to bottom tip
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: pt(x(0.50), y(0.02)),
+            point2: pt(x(1.00), y(0.02)),
+            point3: pt(x(1.00), y(0.36)),
+        });
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: pt(x(1.00), y(0.64)),
+            point2: pt(x(0.68), y(0.80)),
+            point3: pt(x(0.50), y(1.00)),
+        });
+        // Bottom tip up through left lobe back to top dip
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: pt(x(0.32), y(0.80)),
+            point2: pt(x(0.00), y(0.64)),
+            point3: pt(x(0.00), y(0.36)),
+        });
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: pt(x(0.00), y(0.02)),
+            point2: pt(x(0.50), y(0.02)),
+            point3: start,
+        });
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        if sink.Close().is_err() {
+            return;
+        }
+
+        if filled {
+            if let Ok(fb) = rt.CreateSolidColorBrush(&color.to_d2d(fill_alpha), None) {
+                rt.FillGeometry(&geo, &fb, None);
+            }
+        }
+        if let Ok(sb) = rt.CreateSolidColorBrush(&color.to_d2d(1.0), None) {
+            rt.DrawGeometry(&geo, &sb, stroke_width, None);
+        }
+    }
+}
+
+fn mat_mul(a: Matrix3x2, b: Matrix3x2) -> Matrix3x2 {
+    Matrix3x2 {
+        M11: a.M11 * b.M11 + a.M12 * b.M21,
+        M12: a.M11 * b.M12 + a.M12 * b.M22,
+        M21: a.M21 * b.M11 + a.M22 * b.M21,
+        M22: a.M21 * b.M12 + a.M22 * b.M22,
+        M31: a.M31 * b.M11 + a.M32 * b.M21 + b.M31,
+        M32: a.M31 * b.M12 + a.M32 * b.M22 + b.M32,
+    }
+}
+
+/// Measures the natural DirectWrite bounding box `(width, height)` for a text string
+/// so stretching preserves crisp SVG-like vector scaling.
+pub fn measure_text_size(
+    dwrite: &IDWriteFactory,
+    content: &str,
+    font_family: &str,
+    font_size: f32,
+    bold: bool,
+    italic: bool,
+) -> (f32, f32) {
+    let fallback_w = (content
+        .split('\n')
+        .map(|l| l.chars().count())
+        .max()
+        .unwrap_or(1) as f32
+        * font_size
+        * 0.6)
+        .max(20.0);
+    let fallback_h = (content.split('\n').count().max(1) as f32 * font_size * 1.3).max(20.0);
+
+    unsafe {
+        let weight = if bold {
+            DWRITE_FONT_WEIGHT_BOLD
+        } else {
+            DWRITE_FONT_WEIGHT_NORMAL
+        };
+        let style = if italic {
+            DWRITE_FONT_STYLE_ITALIC
+        } else {
+            DWRITE_FONT_STYLE_NORMAL
+        };
+        let Ok(fmt) = dwrite.CreateTextFormat(
+            &HSTRING::from(font_family),
+            None,
+            weight,
+            style,
+            DWRITE_FONT_STRETCH_NORMAL,
+            font_size,
+            &HSTRING::from("pt-BR"),
+        ) else {
+            return (fallback_w, fallback_h);
+        };
+        let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        let wide: Vec<u16> = content.encode_utf16().collect();
+        let Ok(layout) = dwrite.CreateTextLayout(&wide, &fmt, 4096.0, 4096.0) else {
+            return (fallback_w, fallback_h);
+        };
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        if layout.GetMetrics(&mut metrics).is_ok() {
+            (
+                metrics.widthIncludingTrailingWhitespace.max(metrics.width).max(16.0),
+                metrics.height.max(16.0),
+            )
+        } else {
+            (fallback_w, fallback_h)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::{CapturedScreen, IntRect};
+
+    #[test]
+    fn renders_star_heart_arrow_and_text_offscreen_1_to_1() {
+        unsafe {
+            let _ = windows::Win32::System::WinRT::RoInitialize(
+                windows::Win32::System::WinRT::RO_INIT_SINGLETHREADED,
+            );
+        }
+        let w = 400i32;
+        let h = 240i32;
+        let screen = CapturedScreen {
+            virtual_x: 0,
+            virtual_y: 0,
+            width: w,
+            height: h,
+            active_monitor_local: IntRect {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            },
+            bgra: vec![255u8; (w * h * 4) as usize],
+        };
+        let mut doc = EditorDocument::new(
+            w as f32,
+            h as f32,
+            RectF {
+                left: 0.0,
+                top: 0.0,
+                right: w as f32,
+                bottom: h as f32,
+            },
+        );
+        doc.push_annotation(Annotation::Star {
+            rect: RectF {
+                left: 20.0,
+                top: 20.0,
+                right: 120.0,
+                bottom: 120.0,
+            },
+            color: ColorRgb::new(234, 179, 8),
+            stroke_width: 2.0,
+            filled: true,
+            fill_alpha: 1.0,
+        });
+        doc.push_annotation(Annotation::Heart {
+            rect: RectF {
+                left: 140.0,
+                top: 20.0,
+                right: 240.0,
+                bottom: 120.0,
+            },
+            color: ColorRgb::new(239, 68, 68),
+            stroke_width: 2.0,
+            filled: true,
+            fill_alpha: 1.0,
+        });
+        doc.push_annotation(Annotation::Text {
+            pos: PointF { x: 20.0, y: 140.0 },
+            base_width: 240.0,
+            base_height: 36.0,
+            box_width: 300.0,
+            box_height: 70.0,
+            content: "Estrela e Coração".into(),
+            font_family: "Segoe UI".into(),
+            font_size: 24.0,
+            bold: true,
+            italic: true,
+            color: ColorRgb::new(15, 23, 42),
+        });
+
+        let (bgra, out_w, out_h) =
+            render_final_bgra(&screen, &doc).expect("offscreen render should succeed");
+        assert_eq!((out_w, out_h), (w as u32, h as u32));
+        // Confirm non-white pixels were rendered (star + heart + text)
+        let non_white = bgra
+            .chunks_exact(4)
+            .filter(|px| px[0] < 250 || px[1] < 250 || px[2] < 250)
+            .count();
+        assert!(
+            non_white > 1000,
+            "Expected star, heart, and text to draw pixels, got {non_white}"
+        );
+    }
 }

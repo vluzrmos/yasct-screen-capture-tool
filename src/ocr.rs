@@ -275,6 +275,10 @@ mod tests {
         );
         doc.push_annotation(Annotation::Text {
             pos: PointF { x: 24.0, y: 40.0 },
+            base_width: 590.0,
+            base_height: 80.0,
+            box_width: 590.0,
+            box_height: 80.0,
             content: "YASCT Captura Offline".into(),
             font_family: "Segoe UI".into(),
             font_size: 40.0,
