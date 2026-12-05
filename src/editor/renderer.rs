@@ -30,7 +30,7 @@ use windows::Foundation::Numerics::Matrix3x2;
 use crate::capture::CapturedScreen;
 
 use super::icons::{draw_action_icon, draw_centered_text, draw_tool_icon};
-use super::layout::{ActionButtonId, EditorLayout, StyleButtonId, ToolButtonId};
+use super::layout::{ActionButtonId, EditorLayout, ShapeFillFlags, StyleButtonId, ToolButtonId};
 use super::model::{Annotation, ColorRgb, EditorDocument, PRESET_COLORS, PointF, RectF, ToolKind};
 
 fn col(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
@@ -59,6 +59,7 @@ pub struct LiveRenderState<'a> {
     pub selecting_initial: bool,
     pub initial_drag_rect: Option<RectF>,
     pub active_tool: ToolKind,
+    pub fills: ShapeFillFlags,
     pub active_color: ColorRgb,
     pub stroke_width_idx: usize,
     pub fill_solid: bool,
@@ -235,6 +236,35 @@ impl EditorRenderer {
                 // Draw all committed vector annotations in image space
                 for ann in &doc.annotations {
                     draw_annotation(&rt, &self.dwrite_factory, ann);
+                }
+
+                // Draw selection highlight box + corner handles when an annotation is selected
+                if ui.active_tool == ToolKind::Select {
+                    if let Some(sel_idx) = doc.selected_annotation {
+                        if let Some(ann) = doc.annotations.get(sel_idx) {
+                            let bb = ann.bounding_box().expanded(5.0 / z);
+                            if let Ok(sel_b) = rt.CreateSolidColorBrush(&col(56, 189, 248, 0.95), None) {
+                                rt.DrawRectangle(&d2d_rect(bb), &sel_b, 1.5 / z, None);
+                                let hr = 3.5 / z;
+                                for &(hx, hy) in &[
+                                    (bb.left, bb.top),
+                                    (bb.right, bb.top),
+                                    (bb.left, bb.bottom),
+                                    (bb.right, bb.bottom),
+                                ] {
+                                    rt.FillRectangle(
+                                        &D2D_RECT_F {
+                                            left: hx - hr,
+                                            top: hy - hr,
+                                            right: hx + hr,
+                                            bottom: hy + hr,
+                                        },
+                                        &sel_b,
+                                    );
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Draw live shape preview
@@ -430,7 +460,7 @@ impl EditorRenderer {
                 } else {
                     col(226, 232, 240, 1.0)
                 };
-                draw_tool_icon(rt, &self.dwrite_factory, btn.id, btn.rect, icon_col);
+                draw_tool_icon(rt, &self.dwrite_factory, btn.id, btn.rect, icon_col, ui.fills);
             }
 
             // 2. Actions bar (bottom side)

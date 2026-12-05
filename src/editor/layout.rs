@@ -11,6 +11,7 @@ pub enum ToolButtonId {
 pub enum ActionButtonId {
     Undo,
     Redo,
+    ClearAll,
     ZoomOut,
     ZoomReset,
     ZoomIn,
@@ -24,7 +25,7 @@ pub enum ActionButtonId {
 pub enum StyleButtonId {
     ColorSwatch(usize),
     CustomColor,
-    StrokeWidth(usize), // 0 = thin (2px), 1 = medium (4px), 2 = thick (7px)
+    StrokeWidth(usize), // 0 = thin, 1 = medium, 2 = thick
     FillOpacityToggle,
     FontPrev,
     FontNext,
@@ -32,6 +33,24 @@ pub enum StyleButtonId {
     FontSizeUp,
     BoldToggle,
     ItalicToggle,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ShapeFillFlags {
+    pub rect: bool,
+    pub circle: bool,
+    pub ellipse: bool,
+}
+
+impl ShapeFillFlags {
+    pub fn is_filled(self, tool: ToolKind) -> bool {
+        match tool {
+            ToolKind::Rect => self.rect,
+            ToolKind::Circle => self.circle,
+            ToolKind::Ellipse => self.ellipse,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -44,10 +63,12 @@ pub struct ButtonRect<T: Copy> {
 #[derive(Debug, Clone)]
 pub struct EditorLayout {
     pub tools_panel: RectF,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub tools_inside: bool,
     pub tool_buttons: Vec<ButtonRect<ToolButtonId>>,
 
     pub actions_panel: RectF,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub actions_inside: bool,
     pub action_buttons: Vec<ButtonRect<ActionButtonId>>,
 
@@ -57,31 +78,35 @@ pub struct EditorLayout {
     pub font_size_rect: Option<RectF>,
 }
 
-const OUTER_GAP: f32 = 10.0;
-const INNER_GAP: f32 = 10.0;
+const OUTER_GAP: f32 = 8.0;
+const INNER_GAP: f32 = 8.0;
 const EDGE_MARGIN: f32 = 8.0;
-const PANEL_PAD: f32 = 6.0;
-const BTN_SIZE: f32 = 34.0;
-const BTN_GAP: f32 = 4.0;
+
+// Compact Tools & Actions bars
+const PANEL_PAD: f32 = 4.0;
+const BTN_SIZE: f32 = 26.0;
+const BTN_GAP: f32 = 3.0;
+
+// Keep Style bar (colors / thickness / font) comfortable as requested
+const STYLE_PAD: f32 = 6.0;
 
 pub fn compute_layout(
     selection: RectF,
     monitor: RectF,
     active_tool: ToolKind,
+    fills: ShapeFillFlags,
     ocr_available: bool,
     zoom_percent: u32,
 ) -> EditorLayout {
-    // 1. Build Tools list (vertical bar on the RIGHT side of selection)
+    // 1. Tools bar (vertical strip on the RIGHT side of selection)
     let mut tool_items: Vec<(ToolButtonId, &str)> = vec![
-        (ToolButtonId::Tool(ToolKind::RectOutline), ToolKind::RectOutline.tooltip()),
-        (ToolButtonId::Tool(ToolKind::RectFilled), ToolKind::RectFilled.tooltip()),
-        (ToolButtonId::Tool(ToolKind::Arrow), ToolKind::Arrow.tooltip()),
-        (ToolButtonId::Tool(ToolKind::CircleOutline), ToolKind::CircleOutline.tooltip()),
-        (ToolButtonId::Tool(ToolKind::CircleFilled), ToolKind::CircleFilled.tooltip()),
-        (ToolButtonId::Tool(ToolKind::EllipseOutline), ToolKind::EllipseOutline.tooltip()),
-        (ToolButtonId::Tool(ToolKind::EllipseFilled), ToolKind::EllipseFilled.tooltip()),
-        (ToolButtonId::Tool(ToolKind::Text), ToolKind::Text.tooltip()),
-        (ToolButtonId::Tool(ToolKind::Crop), ToolKind::Crop.tooltip()),
+        (ToolButtonId::Tool(ToolKind::Select), ToolKind::Select.tooltip(false)),
+        (ToolButtonId::Tool(ToolKind::Rect), ToolKind::Rect.tooltip(fills.rect)),
+        (ToolButtonId::Tool(ToolKind::Arrow), ToolKind::Arrow.tooltip(false)),
+        (ToolButtonId::Tool(ToolKind::Circle), ToolKind::Circle.tooltip(fills.circle)),
+        (ToolButtonId::Tool(ToolKind::Ellipse), ToolKind::Ellipse.tooltip(fills.ellipse)),
+        (ToolButtonId::Tool(ToolKind::Text), ToolKind::Text.tooltip(false)),
+        (ToolButtonId::Tool(ToolKind::Crop), ToolKind::Crop.tooltip(false)),
         (ToolButtonId::QrCode, "Ler QR Code"),
     ];
     if ocr_available {
@@ -93,8 +118,6 @@ pub fn compute_layout(
         + (tool_items.len() as f32) * BTN_SIZE
         + (tool_items.len().saturating_sub(1) as f32) * BTN_GAP;
 
-    // Place to the right of selection (outside image & border).
-    // If it overflows monitor right edge, place INSIDE over the image.
     let outside_tools_left = selection.right + OUTER_GAP;
     let (tools_left, tools_inside) = if outside_tools_left + tools_w <= monitor.right - EDGE_MARGIN {
         (outside_tools_left, false)
@@ -131,13 +154,14 @@ pub fn compute_layout(
         });
     }
 
-    // 2. Build Actions list (horizontal bar BELOW bottom corner of selection)
+    // 2. Actions bar (horizontal strip BELOW bottom corner of selection)
     let zoom_tip = format!("Redefinir zoom ({zoom_percent}% -> 100%)");
     let action_items: Vec<(ActionButtonId, String, f32)> = vec![
         (ActionButtonId::Undo, "Desfazer (Ctrl+Z)".into(), BTN_SIZE),
         (ActionButtonId::Redo, "Refazer (Ctrl+Y)".into(), BTN_SIZE),
+        (ActionButtonId::ClearAll, "Limpar todas as marcações".into(), BTN_SIZE),
         (ActionButtonId::ZoomOut, "Diminuir zoom (-)".into(), BTN_SIZE),
-        (ActionButtonId::ZoomReset, zoom_tip, 48.0),
+        (ActionButtonId::ZoomReset, zoom_tip, 40.0),
         (ActionButtonId::ZoomIn, "Aumentar zoom (+)".into(), BTN_SIZE),
         (ActionButtonId::Copy, "Copiar imagem (Ctrl+C)".into(), BTN_SIZE),
         (ActionButtonId::Save, "Salvar como arquivo (Ctrl+S)".into(), BTN_SIZE),
@@ -150,8 +174,6 @@ pub fn compute_layout(
         + (action_items.len().saturating_sub(1) as f32) * BTN_GAP;
     let actions_h = BTN_SIZE + PANEL_PAD * 2.0;
 
-    // Place below the bottom edge (outside image & border).
-    // If it overflows monitor bottom edge, place INSIDE over the image.
     let outside_actions_top = selection.bottom + OUTER_GAP;
     let (actions_top, actions_inside) =
         if outside_actions_top + actions_h <= monitor.bottom - EDGE_MARGIN {
@@ -164,15 +186,14 @@ pub fn compute_layout(
             )
         };
 
-    // Align to bottom-right corner of selection; if both panels are inside and might collide,
-    // tuck actions bar to the left of the tools bar.
     let preferred_right = if tools_inside && actions_inside {
         tools_panel.left - 8.0
     } else {
         selection.right
     };
     let max_actions_left = (monitor.right - actions_w - EDGE_MARGIN).max(monitor.left + EDGE_MARGIN);
-    let actions_left = (preferred_right - actions_w).clamp(monitor.left + EDGE_MARGIN, max_actions_left);
+    let actions_left =
+        (preferred_right - actions_w).clamp(monitor.left + EDGE_MARGIN, max_actions_left);
 
     let actions_panel = RectF {
         left: actions_left,
@@ -198,7 +219,7 @@ pub fn compute_layout(
         cursor_x += w + BTN_GAP;
     }
 
-    // 3. Contextual Style Bar (above selection, or inside top if near top edge)
+    // 3. Contextual Style Bar (keeps original comfortable size)
     let mut style_panel = None;
     let mut style_buttons = Vec::new();
     let mut font_label_rect = None;
@@ -208,23 +229,24 @@ pub fn compute_layout(
         let swatch_sz = 22.0;
         let swatch_gap = 5.0;
         let bar_h = 36.0;
+        let active_filled = fills.is_filled(active_tool);
 
-        // Calculate width
-        let colors_w = 8.0 * swatch_sz + 7.0 * swatch_gap + swatch_gap + 26.0; // 8 presets + custom color
+        let colors_w = 8.0 * swatch_sz + 7.0 * swatch_gap + swatch_gap + 26.0;
         let extra_w = if active_tool == ToolKind::Text {
             10.0 + 24.0 + 132.0 + 24.0 + 8.0 + 24.0 + 34.0 + 24.0 + 8.0 + 26.0 + 4.0 + 26.0
-        } else if active_tool.is_filled_shape() {
+        } else if active_filled {
             10.0 + 3.0 * 26.0 + 2.0 * 4.0 + 8.0 + 44.0
         } else {
             10.0 + 3.0 * 26.0 + 2.0 * 4.0
         };
 
-        let bar_w = PANEL_PAD * 2.0 + colors_w + extra_w;
+        let bar_w = STYLE_PAD * 2.0 + colors_w + extra_w;
         let outside_top = selection.top - bar_h - OUTER_GAP;
         let bar_top = if outside_top >= monitor.top + EDGE_MARGIN {
             outside_top
         } else {
-            (selection.top + INNER_GAP).clamp(monitor.top + EDGE_MARGIN, monitor.bottom - bar_h - EDGE_MARGIN)
+            (selection.top + INNER_GAP)
+                .clamp(monitor.top + EDGE_MARGIN, monitor.bottom - bar_h - EDGE_MARGIN)
         };
         let max_left = (monitor.right - bar_w - EDGE_MARGIN).max(monitor.left + EDGE_MARGIN);
         let bar_left = selection.left.clamp(monitor.left + EDGE_MARGIN, max_left);
@@ -237,10 +259,9 @@ pub fn compute_layout(
         };
         style_panel = Some(panel);
 
-        let mut x = panel.left + PANEL_PAD;
+        let mut x = panel.left + STYLE_PAD;
         let cy = panel.top + bar_h * 0.5;
 
-        // 8 preset color swatches
         for i in 0..8 {
             style_buttons.push(ButtonRect {
                 id: StyleButtonId::ColorSwatch(i),
@@ -254,7 +275,6 @@ pub fn compute_layout(
             });
             x += swatch_sz + swatch_gap;
         }
-        // Custom color picker
         style_buttons.push(ButtonRect {
             id: StyleButtonId::CustomColor,
             rect: RectF {
@@ -268,7 +288,6 @@ pub fn compute_layout(
         x += 26.0 + 10.0;
 
         if active_tool == ToolKind::Text {
-            // Font prev / label / next
             style_buttons.push(ButtonRect {
                 id: StyleButtonId::FontPrev,
                 rect: RectF {
@@ -299,7 +318,6 @@ pub fn compute_layout(
             });
             x += 24.0 + 8.0;
 
-            // Font size - / val / +
             style_buttons.push(ButtonRect {
                 id: StyleButtonId::FontSizeDown,
                 rect: RectF {
@@ -330,7 +348,6 @@ pub fn compute_layout(
             });
             x += 24.0 + 8.0;
 
-            // Bold & Italic toggles
             style_buttons.push(ButtonRect {
                 id: StyleButtonId::BoldToggle,
                 rect: RectF {
@@ -353,7 +370,6 @@ pub fn compute_layout(
                 tooltip: "Itálico".into(),
             });
         } else {
-            // 3 stroke thickness buttons
             let labels = ["Traço fino", "Traço médio", "Traço grosso"];
             for (idx, tip) in labels.iter().enumerate() {
                 style_buttons.push(ButtonRect {
@@ -368,7 +384,7 @@ pub fn compute_layout(
                 });
                 x += 26.0 + 4.0;
             }
-            if active_tool.is_filled_shape() {
+            if active_filled {
                 x += 4.0;
                 style_buttons.push(ButtonRect {
                     id: StyleButtonId::FillOpacityToggle,
@@ -416,13 +432,18 @@ mod tests {
             right: 1100.0,
             bottom: 700.0,
         };
-        let layout = compute_layout(sel, monitor, ToolKind::RectOutline, true, 100);
+        let fills = ShapeFillFlags {
+            rect: false,
+            circle: false,
+            ellipse: false,
+        };
+        let layout = compute_layout(sel, monitor, ToolKind::Rect, fills, true, 100);
         assert!(!layout.tools_inside);
         assert!(layout.tools_panel.left > sel.right);
         assert!(!layout.actions_inside);
         assert!(layout.actions_panel.top > sel.bottom);
-        // OCR button present when ocr_available == true
         assert!(layout.tool_buttons.iter().any(|b| b.id == ToolButtonId::Ocr));
+        assert!(layout.action_buttons.iter().any(|b| b.id == ActionButtonId::ClearAll));
     }
 
     #[test]
@@ -433,14 +454,17 @@ mod tests {
             right: 1920.0,
             bottom: 1080.0,
         };
-        let layout = compute_layout(monitor, monitor, ToolKind::Arrow, false, 100);
+        let fills = ShapeFillFlags {
+            rect: true,
+            circle: false,
+            ellipse: false,
+        };
+        let layout = compute_layout(monitor, monitor, ToolKind::Arrow, fills, false, 100);
         assert!(layout.tools_inside);
         assert!(layout.tools_panel.right <= monitor.right);
         assert!(layout.actions_inside);
         assert!(layout.actions_panel.bottom <= monitor.bottom);
-        // Actions bar tucked left of tools bar so they don't overlap
         assert!(layout.actions_panel.right < layout.tools_panel.left);
-        // OCR button omitted when ocr_available == false
         assert!(!layout.tool_buttons.iter().any(|b| b.id == ToolButtonId::Ocr));
     }
 }

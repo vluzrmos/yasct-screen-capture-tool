@@ -21,14 +21,14 @@ impl ColorRgb {
 }
 
 pub const PRESET_COLORS: [ColorRgb; 8] = [
-    ColorRgb::new(239, 68, 68),  // Red #EF4444
-    ColorRgb::new(249, 115, 22), // Orange #F97316
-    ColorRgb::new(234, 179, 8),  // Yellow #EAB308
-    ColorRgb::new(34, 197, 94),  // Green #22C55E
-    ColorRgb::new(14, 165, 233), // Sky #0EA5E9
-    ColorRgb::new(168, 85, 247), // Purple #A855F7
+    ColorRgb::new(239, 68, 68),   // Red #EF4444
+    ColorRgb::new(249, 115, 22),  // Orange #F97316
+    ColorRgb::new(234, 179, 8),   // Yellow #EAB308
+    ColorRgb::new(34, 197, 94),   // Green #22C55E
+    ColorRgb::new(14, 165, 233),  // Sky #0EA5E9
+    ColorRgb::new(168, 85, 247),  // Purple #A855F7
     ColorRgb::new(248, 250, 252), // White #F8FAFC
-    ColorRgb::new(15, 23, 42),   // Dark Slate #0F172A
+    ColorRgb::new(15, 23, 42),    // Dark Slate #0F172A
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -67,6 +67,15 @@ impl RectF {
         x >= self.left && x <= self.right && y >= self.top && y <= self.bottom
     }
 
+    pub fn expanded(&self, pad: f32) -> Self {
+        Self {
+            left: self.left - pad,
+            top: self.top - pad,
+            right: self.right + pad,
+            bottom: self.bottom + pad,
+        }
+    }
+
     pub fn clamp_to(&self, bounds: RectF) -> Self {
         let left = self.left.clamp(bounds.left, bounds.right);
         let top = self.top.clamp(bounds.top, bounds.bottom);
@@ -83,38 +92,30 @@ impl RectF {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolKind {
-    RectOutline,
-    RectFilled,
+    Select,
+    Rect,
     Arrow,
-    CircleOutline,
-    CircleFilled,
-    EllipseOutline,
-    EllipseFilled,
+    Circle,
+    Ellipse,
     Text,
     Crop,
 }
 
 impl ToolKind {
-    pub fn is_filled_shape(self) -> bool {
-        matches!(
-            self,
-            ToolKind::RectFilled | ToolKind::CircleFilled | ToolKind::EllipseFilled
-        )
-    }
-
     pub fn shows_style_bar(self) -> bool {
-        !matches!(self, ToolKind::Crop)
+        !matches!(self, ToolKind::Select | ToolKind::Crop)
     }
 
-    pub fn tooltip(self) -> &'static str {
+    pub fn tooltip(self, filled: bool) -> &'static str {
         match self {
-            ToolKind::RectOutline => "Retângulo sem preenchimento",
-            ToolKind::RectFilled => "Retângulo com preenchimento",
+            ToolKind::Select => "Selecionar / Mover marcações (Del para remover)",
+            ToolKind::Rect if filled => "Retângulo preenchido (clique novamente para vazado)",
+            ToolKind::Rect => "Retângulo vazado (clique novamente para preenchido)",
             ToolKind::Arrow => "Seta",
-            ToolKind::CircleOutline => "Círculo sem preenchimento",
-            ToolKind::CircleFilled => "Círculo com preenchimento",
-            ToolKind::EllipseOutline => "Elipse sem preenchimento",
-            ToolKind::EllipseFilled => "Elipse com preenchimento",
+            ToolKind::Circle if filled => "Círculo preenchido (clique novamente para vazado)",
+            ToolKind::Circle => "Círculo vazado (clique novamente para preenchido)",
+            ToolKind::Ellipse if filled => "Elipse preenchida (clique novamente para vazada)",
+            ToolKind::Ellipse => "Elipse vazada (clique novamente para preenchida)",
             ToolKind::Text => "Inserir texto",
             ToolKind::Crop => "Recortar área",
         }
@@ -157,16 +158,158 @@ pub enum Annotation {
     },
 }
 
+impl Annotation {
+    pub fn translate(&mut self, dx: f32, dy: f32) {
+        match self {
+            Annotation::Rect { rect, .. } => {
+                rect.left += dx;
+                rect.right += dx;
+                rect.top += dy;
+                rect.bottom += dy;
+            }
+            Annotation::Arrow { start, end, .. } => {
+                start.x += dx;
+                start.y += dy;
+                end.x += dx;
+                end.y += dy;
+            }
+            Annotation::Ellipse { cx, cy, .. } => {
+                *cx += dx;
+                *cy += dy;
+            }
+            Annotation::Text { pos, .. } => {
+                pos.x += dx;
+                pos.y += dy;
+            }
+        }
+    }
+
+    pub fn bounding_box(&self) -> RectF {
+        match self {
+            Annotation::Rect { rect, .. } => *rect,
+            Annotation::Arrow { start, end, .. } => RectF::from_points(*start, *end).expanded(6.0),
+            Annotation::Ellipse { cx, cy, rx, ry, .. } => RectF {
+                left: cx - rx,
+                top: cy - ry,
+                right: cx + rx,
+                bottom: cy + ry,
+            },
+            Annotation::Text {
+                pos,
+                content,
+                font_size,
+                ..
+            } => {
+                let mut max_chars = 1usize;
+                let mut lines = 0usize;
+                for line in content.split('\n') {
+                    lines += 1;
+                    max_chars = max_chars.max(line.chars().count());
+                }
+                let est_w = (max_chars as f32 * font_size * 0.62).max(*font_size * 1.2);
+                let est_h = (lines.max(1) as f32 * font_size * 1.32).max(*font_size * 1.2);
+                RectF {
+                    left: pos.x,
+                    top: pos.y,
+                    right: pos.x + est_w,
+                    bottom: pos.y + est_h,
+                }
+            }
+        }
+    }
+
+    pub fn hit_test(&self, pt: PointF, tolerance: f32) -> bool {
+        match self {
+            Annotation::Rect {
+                rect,
+                stroke_width,
+                filled,
+                ..
+            } => {
+                let tol = tolerance.max(*stroke_width * 0.5 + 4.0);
+                if *filled {
+                    rect.expanded(tol).contains(pt.x, pt.y)
+                } else {
+                    let outer = rect.expanded(tol);
+                    if !outer.contains(pt.x, pt.y) {
+                        return false;
+                    }
+                    // If small rectangle, allow clicking anywhere inside; otherwise check border proximity
+                    if rect.width() <= tol * 3.0 || rect.height() <= tol * 3.0 {
+                        return true;
+                    }
+                    let inner = RectF {
+                        left: rect.left + tol,
+                        top: rect.top + tol,
+                        right: rect.right - tol,
+                        bottom: rect.bottom - tol,
+                    };
+                    !inner.contains(pt.x, pt.y)
+                }
+            }
+            Annotation::Arrow {
+                start,
+                end,
+                stroke_width,
+                ..
+            } => {
+                let tol = tolerance.max(*stroke_width * 0.5 + 6.0);
+                point_to_segment_dist(pt, *start, *end) <= tol
+            }
+            Annotation::Ellipse {
+                cx,
+                cy,
+                rx,
+                ry,
+                stroke_width,
+                filled,
+                ..
+            } => {
+                let rx_s = rx.max(1.0);
+                let ry_s = ry.max(1.0);
+                let tol = tolerance.max(*stroke_width * 0.5 + 5.0);
+                let nx = (pt.x - cx) / (rx_s + tol);
+                let ny = (pt.y - cy) / (ry_s + tol);
+                if nx * nx + ny * ny > 1.0 {
+                    return false;
+                }
+                if *filled || rx_s <= tol * 1.5 || ry_s <= tol * 1.5 {
+                    return true;
+                }
+                let ix = (pt.x - cx) / (rx_s - tol).max(1.0);
+                let iy = (pt.y - cy) / (ry_s - tol).max(1.0);
+                ix * ix + iy * iy >= 1.0
+            }
+            Annotation::Text { .. } => self.bounding_box().expanded(tolerance).contains(pt.x, pt.y),
+        }
+    }
+}
+
+fn point_to_segment_dist(p: PointF, a: PointF, b: PointF) -> f32 {
+    let abx = b.x - a.x;
+    let aby = b.y - a.y;
+    let len_sq = abx * abx + aby * aby;
+    if len_sq < 1e-4 {
+        return ((p.x - a.x).powi(2) + (p.y - a.y).powi(2)).sqrt();
+    }
+    let t = (((p.x - a.x) * abx + (p.y - a.y) * aby) / len_sq).clamp(0.0, 1.0);
+    let proj_x = a.x + t * abx;
+    let proj_y = a.y + t * aby;
+    ((p.x - proj_x).powi(2) + (p.y - proj_y).powi(2)).sqrt()
+}
+
 #[derive(Debug, Clone)]
 pub enum HistoryEntry {
     AddAnnotation(Annotation),
+    MoveAnnotation { index: usize, dx: f32, dy: f32 },
+    RemoveAnnotation { index: usize, annotation: Annotation },
+    ClearAll(Vec<Annotation>),
     ChangeSelection { prev: RectF, next: RectF },
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct ViewportTransform {
     pub zoom: f32,
-    /// Pan offset in image-space pixels relative to `selection.left / selection.top`.
     pub pan_x: f32,
     pub pan_y: f32,
 }
@@ -185,7 +328,7 @@ impl ViewportTransform {
     pub const MIN_ZOOM: f32 = 0.25;
     pub const MAX_ZOOM: f32 = 8.0;
 
-    /// Converts a point in captured-screen image coordinates into overlay screen coordinates.
+    #[cfg(test)]
     pub fn image_to_screen(&self, pt: PointF, selection: RectF) -> PointF {
         PointF {
             x: selection.left + (pt.x - selection.left - self.pan_x) * self.zoom,
@@ -193,7 +336,6 @@ impl ViewportTransform {
         }
     }
 
-    /// Converts an overlay screen coordinate into captured-screen image coordinates.
     pub fn screen_to_image(&self, pt: PointF, selection: RectF) -> PointF {
         PointF {
             x: selection.left + self.pan_x + (pt.x - selection.left) / self.zoom,
@@ -201,7 +343,6 @@ impl ViewportTransform {
         }
     }
 
-    /// Zooms by `factor` while keeping the image pixel under `cursor_screen` fixed in place.
     pub fn zoom_at(&mut self, cursor_screen: PointF, selection: RectF, factor: f32) {
         let img_before = self.screen_to_image(cursor_screen, selection);
         let new_zoom = (self.zoom * factor).clamp(Self::MIN_ZOOM, Self::MAX_ZOOM);
@@ -229,7 +370,6 @@ impl ViewportTransform {
         let visible_w = vw / self.zoom;
         let visible_h = vh / self.zoom;
         if visible_w >= vw {
-            // Center horizontally when zoomed out
             self.pan_x = (vw - visible_w) * 0.5;
         } else {
             self.pan_x = self.pan_x.clamp(0.0, vw - visible_w);
@@ -242,7 +382,6 @@ impl ViewportTransform {
     }
 }
 
-/// Builds a circle annotation (1:1 aspect ratio) from drag start & end points in image space.
 pub fn make_circle_annotation(
     start: PointF,
     end: PointF,
@@ -299,6 +438,7 @@ pub struct EditorDocument {
     pub selection: RectF,
     pub viewport: ViewportTransform,
     pub annotations: Vec<Annotation>,
+    pub selected_annotation: Option<usize>,
     pub undo_stack: Vec<HistoryEntry>,
     pub redo_stack: Vec<HistoryEntry>,
 }
@@ -315,15 +455,66 @@ impl EditorDocument {
             selection: initial_selection,
             viewport: ViewportTransform::default(),
             annotations: Vec::new(),
+            selected_annotation: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         }
     }
 
+    pub fn hit_test_topmost(&self, img_pt: PointF, tolerance: f32) -> Option<usize> {
+        for i in (0..self.annotations.len()).rev() {
+            if self.annotations[i].hit_test(img_pt, tolerance) {
+                return Some(i);
+            }
+        }
+        None
+    }
+
     pub fn push_annotation(&mut self, ann: Annotation) {
         self.annotations.push(ann.clone());
+        self.selected_annotation = Some(self.annotations.len() - 1);
         self.undo_stack.push(HistoryEntry::AddAnnotation(ann));
         self.redo_stack.clear();
+    }
+
+    pub fn commit_move(&mut self, index: usize, total_dx: f32, total_dy: f32) {
+        if index < self.annotations.len() && (total_dx.abs() > 0.2 || total_dy.abs() > 0.2) {
+            self.undo_stack.push(HistoryEntry::MoveAnnotation {
+                index,
+                dx: total_dx,
+                dy: total_dy,
+            });
+            self.redo_stack.clear();
+        }
+    }
+
+    pub fn remove_selected(&mut self) -> bool {
+        let Some(idx) = self.selected_annotation else {
+            return false;
+        };
+        if idx >= self.annotations.len() {
+            self.selected_annotation = None;
+            return false;
+        }
+        let ann = self.annotations.remove(idx);
+        self.selected_annotation = None;
+        self.undo_stack.push(HistoryEntry::RemoveAnnotation {
+            index: idx,
+            annotation: ann,
+        });
+        self.redo_stack.clear();
+        true
+    }
+
+    pub fn clear_all_annotations(&mut self) -> bool {
+        if self.annotations.is_empty() {
+            return false;
+        }
+        let old = std::mem::take(&mut self.annotations);
+        self.selected_annotation = None;
+        self.undo_stack.push(HistoryEntry::ClearAll(old));
+        self.redo_stack.clear();
+        true
     }
 
     pub fn apply_crop(&mut self, new_sel: RectF) {
@@ -348,6 +539,22 @@ impl EditorDocument {
         match &entry {
             HistoryEntry::AddAnnotation(_) => {
                 self.annotations.pop();
+                self.selected_annotation = None;
+            }
+            HistoryEntry::MoveAnnotation { index, dx, dy } => {
+                if let Some(ann) = self.annotations.get_mut(*index) {
+                    ann.translate(-dx, -dy);
+                    self.selected_annotation = Some(*index);
+                }
+            }
+            HistoryEntry::RemoveAnnotation { index, annotation } => {
+                let pos = (*index).min(self.annotations.len());
+                self.annotations.insert(pos, annotation.clone());
+                self.selected_annotation = Some(pos);
+            }
+            HistoryEntry::ClearAll(old) => {
+                self.annotations = old.clone();
+                self.selected_annotation = None;
             }
             HistoryEntry::ChangeSelection { prev, .. } => {
                 self.selection = *prev;
@@ -365,6 +572,23 @@ impl EditorDocument {
         match &entry {
             HistoryEntry::AddAnnotation(ann) => {
                 self.annotations.push(ann.clone());
+                self.selected_annotation = Some(self.annotations.len() - 1);
+            }
+            HistoryEntry::MoveAnnotation { index, dx, dy } => {
+                if let Some(ann) = self.annotations.get_mut(*index) {
+                    ann.translate(*dx, *dy);
+                    self.selected_annotation = Some(*index);
+                }
+            }
+            HistoryEntry::RemoveAnnotation { index, .. } => {
+                if *index < self.annotations.len() {
+                    self.annotations.remove(*index);
+                }
+                self.selected_annotation = None;
+            }
+            HistoryEntry::ClearAll(_) => {
+                self.annotations.clear();
+                self.selected_annotation = None;
             }
             HistoryEntry::ChangeSelection { next, .. } => {
                 self.selection = *next;
@@ -423,46 +647,56 @@ mod tests {
     }
 
     #[test]
-    fn crop_and_undo_redo_preserve_annotations_in_image_space() {
+    fn move_remove_and_clear_all_support_undo_redo() {
         let initial = RectF {
             left: 0.0,
             top: 0.0,
-            right: 1920.0,
-            bottom: 1080.0,
+            right: 1280.0,
+            bottom: 720.0,
         };
-        let mut doc = EditorDocument::new(1920.0, 1080.0, initial);
-        let ann = Annotation::Arrow {
-            start: PointF { x: 300.0, y: 300.0 },
-            end: PointF { x: 450.0, y: 400.0 },
+        let mut doc = EditorDocument::new(1280.0, 720.0, initial);
+        doc.push_annotation(Annotation::Rect {
+            rect: RectF {
+                left: 100.0,
+                top: 100.0,
+                right: 200.0,
+                bottom: 200.0,
+            },
             color: PRESET_COLORS[0],
-            stroke_width: 3.0,
-        };
-        doc.push_annotation(ann.clone());
+            stroke_width: 2.0,
+            filled: true,
+            fill_alpha: 1.0,
+        });
+        doc.push_annotation(Annotation::Arrow {
+            start: PointF { x: 300.0, y: 300.0 },
+            end: PointF { x: 400.0, y: 400.0 },
+            color: PRESET_COLORS[1],
+            stroke_width: 2.0,
+        });
 
-        let cropped = RectF {
-            left: 200.0,
-            top: 200.0,
-            right: 800.0,
-            bottom: 600.0,
-        };
-        doc.apply_crop(cropped);
-        assert_eq!(doc.selection, cropped);
-        // Annotation coordinates remain untouched in image space
-        assert_eq!(doc.annotations, vec![ann.clone()]);
+        // Hit-test topmost rect and move it
+        assert_eq!(doc.hit_test_topmost(PointF { x: 150.0, y: 150.0 }, 6.0), Some(0));
+        doc.annotations[0].translate(50.0, 25.0);
+        doc.commit_move(0, 50.0, 25.0);
+        assert_eq!(doc.hit_test_topmost(PointF { x: 200.0, y: 175.0 }, 6.0), Some(0));
 
-        // Undo crop restores full screen selection while keeping annotation
+        // Undo move restores original position
         assert!(doc.undo());
-        assert_eq!(doc.selection, initial);
+        assert_eq!(doc.hit_test_topmost(PointF { x: 150.0, y: 150.0 }, 6.0), Some(0));
+
+        // Remove selected annotation
+        doc.selected_annotation = Some(0);
+        assert!(doc.remove_selected());
         assert_eq!(doc.annotations.len(), 1);
-
-        // Undo annotation removes it
         assert!(doc.undo());
+        assert_eq!(doc.annotations.len(), 2);
+
+        // Clear all annotations and undo
+        assert!(doc.clear_all_annotations());
         assert!(doc.annotations.is_empty());
-
-        // Redo restores annotation and crop
+        assert!(doc.undo());
+        assert_eq!(doc.annotations.len(), 2);
         assert!(doc.redo());
-        assert_eq!(doc.annotations.len(), 1);
-        assert!(doc.redo());
-        assert_eq!(doc.selection, cropped);
+        assert!(doc.annotations.is_empty());
     }
 }

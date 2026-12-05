@@ -10,17 +10,17 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, VK_BACK, VK_CONTROL, VK_ESCAPE, VK_OEM_MINUS,
-    VK_OEM_PLUS, VK_RETURN, VK_SPACE,
+    GetKeyState, ReleaseCapture, SetCapture, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE,
+    VK_OEM_MINUS, VK_OEM_PLUS, VK_RETURN, VK_SPACE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, IDC_CROSS, IDC_HAND, IDC_IBEAM,
-    KillTimer, LoadCursorW, MSG, PM_NOREMOVE, PeekMessageW, RegisterClassExW, SW_HIDE, SW_SHOW,
-    SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow, TranslateMessage,
-    WM_CHAR, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER,
-    WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM,
+    IDC_SIZEALL, KillTimer, LoadCursorW, MSG, PM_NOREMOVE, PeekMessageW, RegisterClassExW, SW_HIDE,
+    SW_SHOW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow,
+    TranslateMessage, WM_CHAR, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::capture::{CaptureMode, CapturedScreen};
@@ -31,7 +31,9 @@ use crate::qr;
 use crate::tray::show_balloon;
 use crate::win_util::{pick_color_dialog, to_wide};
 
-use layout::{ActionButtonId, EditorLayout, StyleButtonId, ToolButtonId, compute_layout};
+use layout::{
+    ActionButtonId, EditorLayout, ShapeFillFlags, StyleButtonId, ToolButtonId, compute_layout,
+};
 use model::{
     Annotation, ColorRgb, EditorDocument, PRESET_COLORS, PointF, RectF, ToolKind,
     make_circle_annotation, make_ellipse_annotation,
@@ -41,13 +43,14 @@ use renderer::{EditorRenderer, LiveRenderState, enumerate_system_fonts, render_f
 static REGISTER_EDITOR_CLASS: Once = Once::new();
 const EDITOR_CLASS_NAME: &str = "YasctCaptureEditorOverlayClass";
 const TIMER_TOAST: usize = 10;
-const STROKE_WIDTHS: [f32; 3] = [2.5, 4.5, 7.5];
+const STROKE_WIDTHS: [f32; 3] = [2.0, 4.0, 7.0];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DragMode {
     None,
     InitialAreaSelect,
     DrawShape,
+    MoveAnnotation,
     CropArea,
     PanViewport,
 }
@@ -67,9 +70,14 @@ struct EditorState<'a> {
     drag_curr_screen: PointF,
     drag_start_img: PointF,
     drag_curr_img: PointF,
+    move_ann_idx: Option<usize>,
+    move_last_img: PointF,
+    move_total_dx: f32,
+    move_total_dy: f32,
     last_pan_screen: PointF,
 
     active_tool: ToolKind,
+    fills: ShapeFillFlags,
     active_color: ColorRgb,
     stroke_width_idx: usize,
     fill_solid: bool,
@@ -116,6 +124,7 @@ impl<'a> EditorState<'a> {
             self.doc.selection,
             self.monitor_rect,
             self.active_tool,
+            self.fills,
             self.ocr_available,
             self.zoom_percent(),
         )
@@ -146,18 +155,11 @@ impl<'a> EditorState<'a> {
         let sw = self.current_stroke_width();
         let fa = self.current_fill_alpha();
         match self.active_tool {
-            ToolKind::RectOutline => Some(Annotation::Rect {
+            ToolKind::Rect => Some(Annotation::Rect {
                 rect: RectF::from_points(s, e),
                 color: self.active_color,
                 stroke_width: sw,
-                filled: false,
-                fill_alpha: fa,
-            }),
-            ToolKind::RectFilled => Some(Annotation::Rect {
-                rect: RectF::from_points(s, e),
-                color: self.active_color,
-                stroke_width: sw,
-                filled: true,
+                filled: self.fills.rect,
                 fill_alpha: fa,
             }),
             ToolKind::Arrow => Some(Annotation::Arrow {
@@ -166,19 +168,23 @@ impl<'a> EditorState<'a> {
                 color: self.active_color,
                 stroke_width: sw,
             }),
-            ToolKind::CircleOutline => {
-                Some(make_circle_annotation(s, e, self.active_color, sw, false, fa))
-            }
-            ToolKind::CircleFilled => {
-                Some(make_circle_annotation(s, e, self.active_color, sw, true, fa))
-            }
-            ToolKind::EllipseOutline => {
-                Some(make_ellipse_annotation(s, e, self.active_color, sw, false, fa))
-            }
-            ToolKind::EllipseFilled => {
-                Some(make_ellipse_annotation(s, e, self.active_color, sw, true, fa))
-            }
-            ToolKind::Text | ToolKind::Crop => None,
+            ToolKind::Circle => Some(make_circle_annotation(
+                s,
+                e,
+                self.active_color,
+                sw,
+                self.fills.circle,
+                fa,
+            )),
+            ToolKind::Ellipse => Some(make_ellipse_annotation(
+                s,
+                e,
+                self.active_color,
+                sw,
+                self.fills.ellipse,
+                fa,
+            )),
+            ToolKind::Select | ToolKind::Text | ToolKind::Crop => None,
         }
     }
 
@@ -207,6 +213,11 @@ impl<'a> EditorState<'a> {
             ActionButtonId::Redo => {
                 if self.doc.redo() {
                     self.invalidate();
+                }
+            }
+            ActionButtonId::ClearAll => {
+                if self.doc.clear_all_annotations() {
+                    self.set_toast("Marcações limpas (Ctrl+Z para desfazer)");
                 }
             }
             ActionButtonId::ZoomOut => {
@@ -301,7 +312,17 @@ impl<'a> EditorState<'a> {
         self.commit_text_if_any();
         match btn {
             ToolButtonId::Tool(t) => {
-                self.active_tool = t;
+                if self.active_tool == t {
+                    // Clicking an already-active shape tool toggles outline <-> filled!
+                    match t {
+                        ToolKind::Rect => self.fills.rect = !self.fills.rect,
+                        ToolKind::Circle => self.fills.circle = !self.fills.circle,
+                        ToolKind::Ellipse => self.fills.ellipse = !self.fills.ellipse,
+                        _ => {}
+                    }
+                } else {
+                    self.active_tool = t;
+                }
                 self.invalidate();
             }
             ToolButtonId::QrCode => match render_final_bgra(self.screen, &self.doc) {
@@ -533,10 +554,19 @@ pub fn run_capture_session(tray_hwnd: HWND, screen: &CapturedScreen, mode: Captu
             drag_curr_screen: PointF { x: 0.0, y: 0.0 },
             drag_start_img: PointF { x: 0.0, y: 0.0 },
             drag_curr_img: PointF { x: 0.0, y: 0.0 },
+            move_ann_idx: None,
+            move_last_img: PointF { x: 0.0, y: 0.0 },
+            move_total_dx: 0.0,
+            move_total_dy: 0.0,
             last_pan_screen: PointF { x: 0.0, y: 0.0 },
-            active_tool: ToolKind::RectOutline,
+            active_tool: ToolKind::Rect,
+            fills: ShapeFillFlags {
+                rect: false,
+                circle: false,
+                ellipse: false,
+            },
             active_color: PRESET_COLORS[0],
-            stroke_width_idx: 1,
+            stroke_width_idx: 0,
             fill_solid: true,
             system_fonts,
             font_idx: default_font_idx,
@@ -619,11 +649,15 @@ unsafe extern "system" fn editor_wnd_proc(
             WM_SETCURSOR => {
                 let cursor_id = if state.selecting_initial {
                     IDC_CROSS
+                } else if state.drag_mode == DragMode::MoveAnnotation {
+                    IDC_SIZEALL
                 } else if state.hovered_tool.is_some()
                     || state.hovered_action.is_some()
                     || state.hovered_style.is_some()
                 {
                     IDC_HAND
+                } else if state.active_tool == ToolKind::Select {
+                    IDC_ARROW
                 } else if state.active_tool == ToolKind::Text {
                     IDC_IBEAM
                 } else {
@@ -678,6 +712,23 @@ unsafe extern "system" fn editor_wnd_proc(
                 // Click inside selection viewport
                 if state.doc.selection.contains(p.x, p.y) {
                     let img_pt = state.doc.viewport.screen_to_image(p, state.doc.selection);
+                    if state.active_tool == ToolKind::Select {
+                        state.commit_text_if_any();
+                        let tol = (8.0 / state.doc.viewport.zoom).clamp(4.0, 20.0);
+                        if let Some(idx) = state.doc.hit_test_topmost(img_pt, tol) {
+                            state.doc.selected_annotation = Some(idx);
+                            state.move_ann_idx = Some(idx);
+                            state.move_last_img = img_pt;
+                            state.move_total_dx = 0.0;
+                            state.move_total_dy = 0.0;
+                            state.drag_mode = DragMode::MoveAnnotation;
+                            SetCapture(hwnd);
+                        } else {
+                            state.doc.selected_annotation = None;
+                        }
+                        state.invalidate();
+                        return 0;
+                    }
                     if state.active_tool == ToolKind::Text {
                         state.commit_text_if_any();
                         state.text_editing = Some((img_pt, String::new()));
@@ -730,6 +781,20 @@ unsafe extern "system" fn editor_wnd_proc(
                         state.drag_curr_img =
                             state.doc.viewport.screen_to_image(p, state.doc.selection);
                         state.invalidate();
+                    }
+                    DragMode::MoveAnnotation => {
+                        let img_pt = state.doc.viewport.screen_to_image(p, state.doc.selection);
+                        let dx = img_pt.x - state.move_last_img.x;
+                        let dy = img_pt.y - state.move_last_img.y;
+                        state.move_last_img = img_pt;
+                        if let Some(idx) = state.move_ann_idx {
+                            if let Some(ann) = state.doc.annotations.get_mut(idx) {
+                                ann.translate(dx, dy);
+                                state.move_total_dx += dx;
+                                state.move_total_dy += dy;
+                                state.invalidate();
+                            }
+                        }
                     }
                     DragMode::PanViewport => {
                         let dx = p.x - state.last_pan_screen.x;
@@ -784,6 +849,14 @@ unsafe extern "system" fn editor_wnd_proc(
                             if dx >= 3.0 || dy >= 3.0 {
                                 state.doc.push_annotation(ann);
                             }
+                        }
+                        state.drag_mode = DragMode::None;
+                        ReleaseCapture();
+                        state.invalidate();
+                    }
+                    DragMode::MoveAnnotation => {
+                        if let Some(idx) = state.move_ann_idx.take() {
+                            state.doc.commit_move(idx, state.move_total_dx, state.move_total_dy);
                         }
                         state.drag_mode = DragMode::None;
                         ReleaseCapture();
@@ -896,7 +969,11 @@ unsafe extern "system" fn editor_wnd_proc(
                         _ => {}
                     }
                 } else if !state.selecting_initial {
-                    if vk == VK_OEM_PLUS {
+                    if vk == VK_DELETE || vk == VK_BACK {
+                        if state.doc.remove_selected() {
+                            state.invalidate();
+                        }
+                    } else if vk == VK_OEM_PLUS {
                         state.handle_action(ActionButtonId::ZoomIn);
                     } else if vk == VK_OEM_MINUS {
                         state.handle_action(ActionButtonId::ZoomOut);
@@ -940,6 +1017,7 @@ unsafe extern "system" fn editor_wnd_proc(
                     selecting_initial: state.selecting_initial,
                     initial_drag_rect,
                     active_tool: state.active_tool,
+                    fills: state.fills,
                     active_color: state.active_color,
                     stroke_width_idx: state.stroke_width_idx,
                     fill_solid: state.fill_solid,
