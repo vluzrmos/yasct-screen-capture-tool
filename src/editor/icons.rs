@@ -253,6 +253,15 @@ pub unsafe fn draw_action_icon(
                 rt.FillEllipse(&D2D1_ELLIPSE { point: p_top, radiusX: nr, radiusY: nr }, &brush);
                 rt.FillEllipse(&D2D1_ELLIPSE { point: p_bot, radiusX: nr, radiusY: nr }, &brush);
             }
+            ActionButtonId::Minimize => {
+                rt.DrawLine(
+                    pt(cx - r * 0.65, cy + r * 0.35),
+                    pt(cx + r * 0.65, cy + r * 0.35),
+                    &brush,
+                    1.8,
+                    None,
+                );
+            }
             ActionButtonId::Close => {
                 let d = r * 0.68;
                 rt.DrawLine(pt(cx - d, cy - d), pt(cx + d, cy + d), &brush, 1.7, None);

@@ -24,7 +24,7 @@ Escrita em Rust nativo com **Win32 + Direct2D + DirectWrite + WIC + WinRT** (~81
   - **2 cliques esquerdos:** captura a **tela inteira** e abre diretamente no editor de marcações.
   - **Clique direito:** menu com **Selecionar Área**, **Capturar Tela Inteira**, **Atualizações**, **Sobre o YASCT** e **Fechar App**.
 - **Camada vetorial de anotações (qualidade SVG sem perda ao redimensionar):**
-  - **Selecionar / Mover / Redimensionar (`↖`):** clique em qualquer marcação sobre a imagem para selecionar, arraste para reposicionar, redimensione pelos **8 handles (bordas e cantos)** — segure **`Shift`** para manter a proporção — ou pressione **`Delete`** para remover.
+  - **Selecionar / Mover / Redimensionar (`↖`):** clique em qualquer marcação sobre a imagem para selecionar, arraste para reposicionar, redimensione pelos **8 handles (pontos)** — segure **`Shift`** para manter a proporção — ou remova individualmente clicando no **botão `×` vermelho** no canto da marcação (ou pressionando **`Delete`**).
   - **Formas com alternância vazado/preenchido no mesmo botão:** **Retângulo**, **Círculo (1:1)**, **Elipse**, **Estrela** e **Coração** (clique novamente no botão já ativo para alternar entre vazado e preenchido; opção rápida de opacidade `100%` / `35%`).
   - **Seta** com ponta proporcional à espessura, 3 espessuras de traço (padrão mais fina), paleta rápida e seletor de cor nativo do Windows (`ChooseColorW`).
   - **Área de captura e formas redimensionáveis/móveis:** arraste qualquer um dos **8 pontos (handles)** para redimensionar naquela direção (`Shift` mantém a proporção) ou clique na **aresta entre os pontos** (cursor de mover) para reposicionar toda a forma ou toda a área selecionada (com `Ctrl+Z` / `Ctrl+Y`).
@@ -35,7 +35,8 @@ Escrita em Rust nativo com **Win32 + Direct2D + DirectWrite + WIC + WinRT** (~81
 - **Ações nativas do Windows:**
   - **Copiar (`Ctrl+C`):** grava simultaneamente `CF_DIB` e formato `PNG` na área de transferência para colar em qualquer aplicativo (WhatsApp, Discord, Slack, Word, Paint, navegadores).
   - **Salvar como arquivo (`Ctrl+S`):** diálogo nativo com suporte a `PNG`, `JPEG`, `BMP` e `WebP`.
-  - **Compartilhar:** abre o **Share Sheet nativo do Windows 10/11** (`DataTransferManager`) para compartilhar diretamente por Proximidade, E-mail, WhatsApp, Teams, etc.
+  - **Compartilhar:** abre o **Share Sheet nativo do Windows 10/11** (`DataTransferManager`) e minimiza automaticamente o editor para a barra de tarefas, liberando a visualização do app de destino (WhatsApp, E-mail, Teams, Proximidade, etc.).
+  - **Minimizar para a barra de tarefas (`—`):** botão ao lado de Fechar que minimiza a sessão de edição atual para a barra de tarefas; ao clicar novamente no ícone da barra de tarefas, ele some e você retorna exatamente para a captura e marcações em andamento.
 
 ---
 
@@ -99,6 +100,15 @@ Escrita em Rust nativo com **Win32 + Direct2D + DirectWrite + WIC + WinRT** (~81
 
 ---
 
+## Download e Instalação
+
+A cada release publicada (tag `v*`), o GitHub Actions gera automaticamente:
+- **Instalador Windows (`yasct-setup-x64.exe`):** instala por usuário (sem exigir admin), com opção de iniciar com o Windows e atualização silenciosa.
+- **Executável Portátil (`yasct-portable-x64.exe`):** pronto para rodar de qualquer pasta, com auto-atualização no próprio arquivo.
+- **`SHA256SUMS.txt`:** hashes SHA-256 para validação de integridade.
+
+---
+
 ## Como compilar
 
 Requisitos: [Rust](https://rustup.rs/) (toolchain `x86_64-pc-windows-msvc`) no Windows 10 ou Windows 11.
@@ -116,7 +126,7 @@ target\release\yasct.exe
 
 ## Testes
 
-O projeto possui **21 testes automatizados** cobrindo transformações de zoom/pan, camada vetorial (hit-test, mover, redimensionar marcações e a própria área de captura com e sem `Shift`, remover, limpar tudo, desfazer/refazer), layout inteligente sem sobreposição das barras, filtro e scrollbar do dropdown de fontes, renderização offscreen `1:1` bit-a-bit exata (Estrela, Coração, Seta e Texto), decodificação de QR Code, OCR offline ponta a ponta com reconstrução de tabelas/colunas (`Windows.Media.Ocr`) e atualizador (`semver` / `SHA-256`):
+O projeto possui **22 testes automatizados** cobrindo transformações de zoom/pan, camada vetorial (hit-test, mover, redimensionar marcações e a própria área de captura com e sem `Shift`, remover individualmente, limpar tudo, desfazer/refazer), layout inteligente sem sobreposição das barras, filtro e scrollbar do dropdown de fontes, renderização offscreen `1:1` bit-a-bit exata (Estrela, Coração, Seta e Texto), decodificação de QR Code, OCR offline ponta a ponta com reconstrução de tabelas/colunas (`Windows.Media.Ocr`) e atualizador (`semver` / `SHA-256`):
 
 ```powershell
 cargo test
@@ -125,6 +135,10 @@ cargo test
 ## Estrutura do projeto
 
 ```text
+├── .github/workflows/
+│   └── release.yml          # Build automático do portátil, instalador e GitHub Release
+├── installer/
+│   └── setup.iss            # Script Inno Setup do instalador Windows
 ├── assets/
 │   ├── app.ico              # Ícone multi-resolução embutido no .exe
 │   ├── icon.png             # Ícone 256×256 para documentação

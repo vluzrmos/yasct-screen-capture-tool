@@ -1,4 +1,4 @@
-use super::model::{RectF, ToolKind};
+use super::model::{PointF, RectF, ToolKind, ViewportTransform};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolButtonId {
@@ -15,6 +15,7 @@ pub enum ActionButtonId {
     Copy,
     Save,
     Share,
+    Minimize,
     Close,
 }
 
@@ -256,6 +257,32 @@ const BTN_GAP: f32 = 3.0;
 // Keep Style bar (colors / thickness / font) comfortable as requested
 const STYLE_PAD: f32 = 6.0;
 
+/// Computes the screen-space rect for the small circular delete button (`×`)
+/// attached to the top-right corner of a selected annotation's bounding box.
+pub fn compute_selected_delete_button(
+    ann_bb_img: RectF,
+    selection: RectF,
+    viewport: ViewportTransform,
+) -> RectF {
+    const BTN_D: f32 = 18.0;
+    let tr_screen = viewport.image_to_screen(
+        PointF {
+            x: ann_bb_img.right,
+            y: ann_bb_img.top,
+        },
+        selection,
+    );
+    let cx = (tr_screen.x + 12.0).clamp(selection.left + 12.0, selection.right - 12.0);
+    let cy = (tr_screen.y - 12.0).clamp(selection.top + 12.0, selection.bottom - 12.0);
+    let r = BTN_D * 0.5;
+    RectF {
+        left: cx - r,
+        top: cy - r,
+        right: cx + r,
+        bottom: cy + r,
+    }
+}
+
 pub fn compute_layout(
     selection: RectF,
     monitor: RectF,
@@ -331,6 +358,11 @@ pub fn compute_layout(
         (ActionButtonId::Copy, "Copiar imagem (Ctrl+C)".into(), BTN_SIZE),
         (ActionButtonId::Save, "Salvar como arquivo (Ctrl+S)".into(), BTN_SIZE),
         (ActionButtonId::Share, "Compartilhar (Windows)".into(), BTN_SIZE),
+        (
+            ActionButtonId::Minimize,
+            "Minimizar para a barra de tarefas".into(),
+            BTN_SIZE,
+        ),
         (ActionButtonId::Close, "Fechar (ESC)".into(), BTN_SIZE),
     ];
 
@@ -792,5 +824,26 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn selected_delete_button_clamps_inside_selection() {
+        let sel = RectF {
+            left: 100.0,
+            top: 100.0,
+            right: 500.0,
+            bottom: 400.0,
+        };
+        let vp = ViewportTransform::default();
+        let bb = RectF {
+            left: 440.0,
+            top: 100.0,
+            right: 500.0,
+            bottom: 160.0,
+        };
+        let btn = compute_selected_delete_button(bb, sel, vp);
+        assert!(btn.left >= sel.left && btn.right <= sel.right);
+        assert!(btn.top >= sel.top && btn.bottom <= sel.bottom);
+        assert!((btn.width() - 18.0).abs() < 1e-3);
     }
 }

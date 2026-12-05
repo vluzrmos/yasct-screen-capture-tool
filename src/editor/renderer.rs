@@ -83,6 +83,8 @@ pub struct LiveRenderState<'a> {
     pub hovered_tool: Option<ToolButtonId>,
     pub hovered_action: Option<ActionButtonId>,
     pub hovered_style: Option<StyleButtonId>,
+    pub selected_delete_btn: Option<RectF>,
+    pub hovered_delete_btn: bool,
     pub status_toast: Option<&'a str>,
     pub layout: Option<&'a EditorLayout>,
     pub monitor_rect: RectF,
@@ -340,6 +342,33 @@ impl EditorRenderer {
                     rt.DrawRectangle(&sel_d2d, &border_brush, 2.0, None);
                 }
                 draw_selection_handles(&rt, sel, 1.0, true);
+
+                // Small circular red delete button (`×`) for the currently selected annotation
+                if let Some(del_r) = ui.selected_delete_btn {
+                    let cx = (del_r.left + del_r.right) * 0.5;
+                    let cy = (del_r.top + del_r.bottom) * 0.5;
+                    let rad = del_r.width() * 0.5;
+                    let bg_col = if ui.hovered_delete_btn {
+                        col(239, 68, 68, 1.0) // bright red-500 on hover
+                    } else {
+                        col(185, 28, 28, 0.94) // crisp red-700
+                    };
+                    if let Ok(bg) = rt.CreateSolidColorBrush(&bg_col, None) {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: pt(cx, cy),
+                                radiusX: rad,
+                                radiusY: rad,
+                            },
+                            &bg,
+                        );
+                    }
+                    if let Ok(fg) = rt.CreateSolidColorBrush(&col(255, 255, 255, 1.0), None) {
+                        let d = rad * 0.42;
+                        rt.DrawLine(pt(cx - d, cy - d), pt(cx + d, cy + d), &fg, 1.6, None);
+                        rt.DrawLine(pt(cx + d, cy - d), pt(cx - d, cy + d), &fg, 1.6, None);
+                    }
+                }
 
                 // Dimensions + Zoom badge
                 let zoom_pct = (doc.viewport.zoom * 100.0).round() as u32;

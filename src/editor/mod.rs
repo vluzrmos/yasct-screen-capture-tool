@@ -15,13 +15,16 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM,
-    IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, KillTimer, LoadCursorW, MSG,
-    PM_NOREMOVE, PeekMessageW, RegisterClassExW, SW_HIDE, SW_SHOW, SetCursor, SetForegroundWindow,
-    SetTimer, SetWindowLongPtrW, ShowWindow, TranslateMessage, WM_CHAR, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HICON, HWND_NOTOPMOST,
+    HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
+    IDC_SIZENWSE, IDC_SIZEWE, IMAGE_ICON, KillTimer, LR_DEFAULTCOLOR, LoadCursorW, LoadImageW, MSG,
+    PM_NOREMOVE, PeekMessageW, RegisterClassExW, SIZE_RESTORED, SW_HIDE, SW_SHOW,
+    SW_SHOWMINNOACTIVE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    TranslateMessage, WM_CHAR, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_MINIMIZEBOX, WS_POPUP,
 };
 
 use crate::capture::{CaptureMode, CapturedScreen};
@@ -34,7 +37,7 @@ use crate::win_util::{pick_color_dialog, to_wide};
 
 use layout::{
     ActionButtonId, EditorLayout, FontDropdownLayout, ShapeFillFlags, StyleButtonId, ToolButtonId,
-    compute_font_dropdown, compute_layout, filter_font_indices,
+    compute_font_dropdown, compute_layout, compute_selected_delete_button, filter_font_indices,
 };
 use model::{
     Annotation, BorderHit, ColorRgb, EditorDocument, PRESET_COLORS, PointF, RectF, ResizeHandle,
@@ -47,6 +50,7 @@ use renderer::{
 static REGISTER_EDITOR_CLASS: Once = Once::new();
 const EDITOR_CLASS_NAME: &str = "YasctCaptureEditorOverlayClass";
 const TIMER_TOAST: usize = 10;
+const TIMER_MINIMIZE_AFTER_SHARE: usize = 11;
 const STROKE_WIDTHS: [f32; 3] = [2.0, 4.0, 7.0];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,9 +121,11 @@ struct EditorState<'a> {
     hovered_style: Option<StyleButtonId>,
     hovered_handle: Option<ResizeHandle>,
     hovered_move_edge: bool,
+    hovered_delete_btn: bool,
     hovered_tooltip: Option<(PointF, String)>,
 
     status_toast: Option<String>,
+    minimized_to_taskbar: bool,
     done: bool,
 }
 
@@ -151,6 +157,21 @@ impl<'a> EditorState<'a> {
                 .and_then(|i| self.doc.annotations.get(i))
                 .map(|a| matches!(a, Annotation::Text { .. }))
                 .unwrap_or(false)
+    }
+
+    fn selected_delete_btn_rect(&self) -> Option<RectF> {
+        let sel_idx = self.doc.selected_annotation?;
+        let ann = self.doc.annotations.get(sel_idx)?;
+        let is_text = matches!(ann, Annotation::Text { .. });
+        if self.active_tool == ToolKind::Select || is_text {
+            Some(compute_selected_delete_button(
+                ann.bounding_box(),
+                self.doc.selection,
+                self.doc.viewport,
+            ))
+        } else {
+            None
+        }
     }
 
     fn compute_current_layout(&self) -> EditorLayout {
@@ -351,6 +372,29 @@ impl<'a> EditorState<'a> {
         }
     }
 
+    fn minimize_to_taskbar(&mut self) {
+        unsafe {
+            ShowWindow(self.hwnd, SW_HIDE);
+            let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            let new_ex = (ex & !(WS_EX_TOPMOST as isize) & !(WS_EX_TOOLWINDOW as isize))
+                | (WS_EX_APPWINDOW as isize);
+            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, new_ex);
+            let st = GetWindowLongPtrW(self.hwnd, GWL_STYLE);
+            SetWindowLongPtrW(self.hwnd, GWL_STYLE, st | (WS_MINIMIZEBOX as isize));
+            SetWindowPos(
+                self.hwnd,
+                HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+            self.minimized_to_taskbar = true;
+            ShowWindow(self.hwnd, SW_SHOWMINNOACTIVE);
+        }
+    }
+
     fn handle_action(&mut self, action: ActionButtonId) {
         self.font_dropdown_open = false;
         self.hovered_font_idx = None;
@@ -423,11 +467,20 @@ impl<'a> EditorState<'a> {
             },
             ActionButtonId::Share => match render_final_bgra(self.screen, &self.doc) {
                 Ok((bgra, w, h)) => match share_image_native(self.hwnd, &bgra, w, h) {
-                    Ok(()) => self.set_toast("Compartilhamento nativo aberto"),
+                    Ok(()) => {
+                        // Minimize overlay to taskbar shortly after Share Sheet opens
+                        // so the user can see the target app receiving the image!
+                        unsafe {
+                            SetTimer(self.hwnd, TIMER_MINIMIZE_AFTER_SHARE, 180, None);
+                        }
+                    }
                     Err(e) => self.set_toast(e),
                 },
                 Err(e) => self.set_toast(e),
             },
+            ActionButtonId::Minimize => {
+                self.minimize_to_taskbar();
+            }
             ActionButtonId::Close => {
                 self.done = true;
             }
@@ -582,6 +635,7 @@ impl<'a> EditorState<'a> {
         self.hovered_tooltip = None;
         self.hovered_handle = None;
         self.hovered_move_edge = false;
+        self.hovered_delete_btn = false;
         self.hovered_over_dropdown = false;
 
         // Font dropdown hover (triggers live font preview on text!)
@@ -620,6 +674,13 @@ impl<'a> EditorState<'a> {
             }
         }
 
+        if let Some(del_r) = self.selected_delete_btn_rect() {
+            if del_r.contains(pt.x, pt.y) {
+                self.hovered_delete_btn = true;
+                self.hovered_tooltip = Some((pt, "Remover esta marcação (Del)".into()));
+                return;
+            }
+        }
         if let Some((hit, _, _)) = self.hit_test_active_handles(pt) {
             match hit {
                 BorderHit::Resize(h) => self.hovered_handle = Some(h),
@@ -660,6 +721,14 @@ pub fn run_capture_session(tray_hwnd: HWND, screen: &CapturedScreen, mode: Captu
         let hinstance = GetModuleHandleW(null());
         let class_name = to_wide(EDITOR_CLASS_NAME);
         REGISTER_EDITOR_CLASS.call_once(|| {
+            let app_icon = LoadImageW(
+                hinstance,
+                1usize as *const u16,
+                IMAGE_ICON,
+                32,
+                32,
+                LR_DEFAULTCOLOR,
+            ) as HICON;
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 style: CS_HREDRAW | CS_VREDRAW,
@@ -667,12 +736,12 @@ pub fn run_capture_session(tray_hwnd: HWND, screen: &CapturedScreen, mode: Captu
                 cbClsExtra: 0,
                 cbWndExtra: 0,
                 hInstance: hinstance,
-                hIcon: null_mut(),
+                hIcon: app_icon,
                 hCursor: LoadCursorW(null_mut(), IDC_CROSS),
                 hbrBackground: null_mut(),
                 lpszMenuName: null(),
                 lpszClassName: class_name.as_ptr(),
-                hIconSm: null_mut(),
+                hIconSm: app_icon,
             };
             RegisterClassExW(&wc);
         });
@@ -791,8 +860,10 @@ pub fn run_capture_session(tray_hwnd: HWND, screen: &CapturedScreen, mode: Captu
             hovered_style: None,
             hovered_handle: None,
             hovered_move_edge: false,
+            hovered_delete_btn: false,
             hovered_tooltip: None,
             status_toast: None,
+            minimized_to_taskbar: false,
             done: false,
         });
 
@@ -816,6 +887,7 @@ pub fn run_capture_session(tray_hwnd: HWND, screen: &CapturedScreen, mode: Captu
         }
 
         KillTimer(hwnd, TIMER_TOAST);
+        KillTimer(hwnd, TIMER_MINIMIZE_AFTER_SHARE);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         DestroyWindow(hwnd);
 
@@ -866,6 +938,35 @@ unsafe extern "system" fn editor_wnd_proc(
                     KillTimer(hwnd, TIMER_TOAST);
                     state.status_toast = None;
                     state.invalidate();
+                } else if wparam == TIMER_MINIMIZE_AFTER_SHARE {
+                    KillTimer(hwnd, TIMER_MINIMIZE_AFTER_SHARE);
+                    state.minimize_to_taskbar();
+                }
+                0
+            }
+            WM_SIZE => {
+                if state.minimized_to_taskbar && wparam == SIZE_RESTORED as usize {
+                    // User clicked the taskbar button to resume editing -> hide taskbar button
+                    // and restore topmost fullscreen overlay seamlessly!
+                    state.minimized_to_taskbar = false;
+                    ShowWindow(hwnd, SW_HIDE);
+                    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                    let orig_ex = (ex & !(WS_EX_APPWINDOW as isize))
+                        | (WS_EX_TOPMOST as isize)
+                        | (WS_EX_TOOLWINDOW as isize);
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, orig_ex);
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP as isize);
+                    SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        state.screen.virtual_x,
+                        state.screen.virtual_y,
+                        state.screen.width,
+                        state.screen.height,
+                        SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+                    );
+                    SetForegroundWindow(hwnd);
+                    state.invalidate();
                 }
                 0
             }
@@ -887,7 +988,8 @@ unsafe extern "system" fn editor_wnd_proc(
                     || state.hovered_move_edge
                 {
                     IDC_SIZEALL
-                } else if state.hovered_tool.is_some()
+                } else if state.hovered_delete_btn
+                    || state.hovered_tool.is_some()
                     || state.hovered_action.is_some()
                     || state.hovered_style.is_some()
                 {
@@ -977,6 +1079,17 @@ unsafe extern "system" fn editor_wnd_proc(
                     state.last_pan_screen = p;
                     SetCapture(hwnd);
                     return 0;
+                }
+
+                // 3.5. Check small circular delete button on currently selected annotation
+                if let Some(del_r) = state.selected_delete_btn_rect() {
+                    if del_r.contains(p.x, p.y) {
+                        state.doc.remove_selected();
+                        state.hovered_delete_btn = false;
+                        state.hovered_tooltip = None;
+                        state.invalidate();
+                        return 0;
+                    }
                 }
 
                 // 4. Check handles (resize) & border edges (move) on selected annotation first,
@@ -1191,6 +1304,7 @@ unsafe extern "system" fn editor_wnd_proc(
                         let prev_f = state.hovered_font_idx;
                         let prev_h = state.hovered_handle;
                         let prev_me = state.hovered_move_edge;
+                        let prev_del = state.hovered_delete_btn;
                         state.update_hover(p);
                         if prev_t != state.hovered_tool
                             || prev_a != state.hovered_action
@@ -1198,6 +1312,7 @@ unsafe extern "system" fn editor_wnd_proc(
                             || prev_f != state.hovered_font_idx
                             || prev_h != state.hovered_handle
                             || prev_me != state.hovered_move_edge
+                            || prev_del != state.hovered_delete_btn
                             || prev_tip.as_ref().map(|t| &t.1)
                                 != state.hovered_tooltip.as_ref().map(|t| &t.1)
                         {
@@ -1531,6 +1646,8 @@ unsafe extern "system" fn editor_wnd_proc(
                     hovered_tool: state.hovered_tool,
                     hovered_action: state.hovered_action,
                     hovered_style: state.hovered_style,
+                    selected_delete_btn: state.selected_delete_btn_rect(),
+                    hovered_delete_btn: state.hovered_delete_btn,
                     status_toast: state.status_toast.as_deref(),
                     layout: layout.as_ref(),
                     monitor_rect: state.monitor_rect,

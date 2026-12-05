@@ -558,7 +558,6 @@ impl ViewportTransform {
     pub const MIN_ZOOM: f32 = 0.25;
     pub const MAX_ZOOM: f32 = 8.0;
 
-    #[cfg(test)]
     pub fn image_to_screen(&self, pt: PointF, selection: RectF) -> PointF {
         PointF {
             x: selection.left + (pt.x - selection.left - self.pan_x) * self.zoom,
