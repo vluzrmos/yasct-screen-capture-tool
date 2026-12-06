@@ -90,17 +90,17 @@ pub struct LiveRenderState<'a> {
     pub monitor_rect: RectF,
 }
 
-pub struct EditorRenderer {
-    pub _d2d_factory: ID2D1Factory,
+pub struct PersistentHud {
+    pub hwnd: windows_sys::Win32::Foundation::HWND,
+    pub d2d_factory: ID2D1Factory,
     pub dwrite_factory: IDWriteFactory,
     pub target: ID2D1HwndRenderTarget,
-    pub screen_bitmap: ID2D1Bitmap,
-    pub width: u32,
-    pub height: u32,
 }
 
-impl EditorRenderer {
-    pub fn new(hwnd: windows_sys::Win32::Foundation::HWND, screen: &CapturedScreen) -> Result<Self, String> {
+impl PersistentHud {
+    /// Creates and pre-warms the Direct2D + DirectWrite + DXGI HwndRenderTarget at 1x1 px
+    /// so subsequent captures open instantaneously (~20ms) while keeping idle VRAM minimal.
+    pub fn new(hwnd: windows_sys::Win32::Foundation::HWND) -> Result<Self, String> {
         unsafe {
             let d2d_factory: ID2D1Factory =
                 D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
@@ -108,29 +108,61 @@ impl EditorRenderer {
             let dwrite_factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
                 .map_err(|e| format!("Falha ao inicializar DirectWrite: {e}"))?;
 
-            let mut rt_props = D2D1_RENDER_TARGET_PROPERTIES::default();
-            rt_props.pixelFormat = D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            };
-            // Force 96 DPI (1:1 physical pixels) so screen coordinates match captured pixels
-            rt_props.dpiX = 96.0;
-            rt_props.dpiY = 96.0;
+            let target = Self::create_target(&d2d_factory, hwnd, 1, 1)?;
+            Ok(Self {
+                hwnd,
+                d2d_factory,
+                dwrite_factory,
+                target,
+            })
+        }
+    }
 
-            let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
-                hwnd: WinHwnd(hwnd),
-                pixelSize: D2D_SIZE_U {
-                    width: screen.width as u32,
-                    height: screen.height as u32,
-                },
-                presentOptions: D2D1_PRESENT_OPTIONS_NONE,
-            };
+    unsafe fn create_target(
+        d2d_factory: &ID2D1Factory,
+        hwnd: windows_sys::Win32::Foundation::HWND,
+        width: u32,
+        height: u32,
+    ) -> Result<ID2D1HwndRenderTarget, String> {
+        let mut rt_props = D2D1_RENDER_TARGET_PROPERTIES::default();
+        rt_props.pixelFormat = D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        };
+        rt_props.dpiX = 96.0;
+        rt_props.dpiY = 96.0;
 
-            let target = d2d_factory
+        let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
+            hwnd: WinHwnd(hwnd),
+            pixelSize: D2D_SIZE_U {
+                width: width.max(1),
+                height: height.max(1),
+            },
+            presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+        };
+
+        let target = unsafe {
+            d2d_factory
                 .CreateHwndRenderTarget(&rt_props, &hwnd_props)
-                .map_err(|e| format!("Falha ao criar HwndRenderTarget: {e}"))?;
+                .map_err(|e| format!("Falha ao criar HwndRenderTarget: {e}"))?
+        };
+        unsafe {
             target.SetDpi(96.0, 96.0);
             target.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+        Ok(target)
+    }
+
+    /// Resizes the pre-warmed GPU render target to match the captured virtual screen
+    /// and uploads the screenshot bitmap.
+    pub fn prepare_for_screen(&mut self, screen: &CapturedScreen) -> Result<ID2D1Bitmap, String> {
+        let w = (screen.width as u32).max(1);
+        let h = (screen.height as u32).max(1);
+        unsafe {
+            if self.target.Resize(&D2D_SIZE_U { width: w, height: h }).is_err() {
+                self.target = Self::create_target(&self.d2d_factory, self.hwnd, w, h)?;
+            }
+            self.target.SetDpi(96.0, 96.0);
 
             let bmp_props = D2D1_BITMAP_PROPERTIES {
                 pixelFormat: D2D1_PIXEL_FORMAT {
@@ -140,27 +172,46 @@ impl EditorRenderer {
                 dpiX: 96.0,
                 dpiY: 96.0,
             };
-            let screen_bitmap = target
+            self.target
                 .CreateBitmap(
-                    D2D_SIZE_U {
-                        width: screen.width as u32,
-                        height: screen.height as u32,
-                    },
+                    D2D_SIZE_U { width: w, height: h },
                     Some(screen.bgra.as_ptr() as *const c_void),
-                    (screen.width as u32) * 4,
+                    w * 4,
                     &bmp_props,
                 )
-                .map_err(|e| format!("Falha ao criar bitmap Direct2D: {e}"))?;
-
-            Ok(Self {
-                _d2d_factory: d2d_factory,
-                dwrite_factory,
-                target,
-                screen_bitmap,
-                width: screen.width as u32,
-                height: screen.height as u32,
-            })
+                .map_err(|e| format!("Falha ao criar bitmap Direct2D: {e}"))
         }
+    }
+
+    /// Shrinks the GPU swapchain backbuffer to 1x1 px when hidden so idle RAM/VRAM stays minimal.
+    pub fn shrink_to_idle(&self) {
+        unsafe {
+            let _ = self.target.Resize(&D2D_SIZE_U {
+                width: 1,
+                height: 1,
+            });
+        }
+    }
+}
+
+pub struct EditorRenderer<'a> {
+    pub dwrite_factory: &'a IDWriteFactory,
+    pub target: &'a ID2D1HwndRenderTarget,
+    pub screen_bitmap: ID2D1Bitmap,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl<'a> EditorRenderer<'a> {
+    pub fn from_hud(hud: &'a mut PersistentHud, screen: &CapturedScreen) -> Result<Self, String> {
+        let screen_bitmap = hud.prepare_for_screen(screen)?;
+        Ok(Self {
+            dwrite_factory: &hud.dwrite_factory,
+            target: &hud.target,
+            screen_bitmap,
+            width: screen.width as u32,
+            height: screen.height as u32,
+        })
     }
 
     pub fn paint(&self, doc: &EditorDocument, ui: &LiveRenderState<'_>) {
@@ -1214,9 +1265,16 @@ pub fn render_final_bgra(
     }
 }
 
-/// Enumerates installed system font families via DirectWrite (sorted alphabetically,
-/// with popular UI fonts placed easily accessible).
+static CACHED_SYSTEM_FONTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Returns cached system font families via DirectWrite (enumerated once, then O(1)).
 pub fn enumerate_system_fonts() -> Vec<String> {
+    CACHED_SYSTEM_FONTS
+        .get_or_init(query_system_fonts)
+        .clone()
+}
+
+fn query_system_fonts() -> Vec<String> {
     let mut names = Vec::new();
     unsafe {
         if let Ok(dwrite) = DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED) {

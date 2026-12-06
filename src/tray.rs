@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -16,8 +15,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, PostMessageW, PostQuitMessage,
     RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow,
     SetTimer, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
-    WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL,
-    WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_OVERLAPPED,
+    WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER,
+    WNDCLASSEXW, WS_OVERLAPPED,
 };
 
 use crate::capture::{self, CaptureMode};
@@ -37,7 +36,6 @@ const TRAY_UID: u32 = 1;
 
 const TIMER_UPDATE_CHECK: usize = 1;
 const TIMER_INITIAL_CHECK: usize = 2;
-const TIMER_SINGLE_CLICK: usize = 3;
 const UPDATE_INTERVAL_MS: u32 = 5 * 60 * 1000;
 const INITIAL_CHECK_DELAY_MS: u32 = 15 * 1000;
 
@@ -50,13 +48,14 @@ const IDM_APPLY_UPDATE: usize = 1006;
 const IDM_ABOUT: usize = 1007;
 const IDM_HOTKEYS: usize = 1008;
 const IDM_TOGGLE_STARTUP: usize = 1009;
+const IDM_PRIMARY_CLICK_AREA: usize = 1010;
+const IDM_PRIMARY_CLICK_FULL: usize = 1011;
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 static AUTO_UPDATE_ENABLED: AtomicBool = AtomicBool::new(false);
 static START_WITH_WINDOWS: AtomicBool = AtomicBool::new(true);
+static PRIMARY_CLICK_FULLSCREEN: AtomicBool = AtomicBool::new(false);
 static UPDATE_CHECK_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
-static SINGLE_CLICK_PENDING: AtomicBool = AtomicBool::new(false);
-static IGNORE_NEXT_LBUTTONUP: AtomicBool = AtomicBool::new(false);
 
 static HOTKEY_CONFIG: Mutex<HotkeyConfig> = Mutex::new(HotkeyConfig {
     area: None,
@@ -163,6 +162,11 @@ pub fn run_tray_app() {
         let startup_enabled = updater::init_start_with_windows();
         START_WITH_WINDOWS.store(startup_enabled, Ordering::SeqCst);
 
+        // Primary click behavior (Area Selection by default)
+        let primary_full = updater::is_primary_click_fullscreen();
+        PRIMARY_CLICK_FULLSCREEN.store(primary_full, Ordering::SeqCst);
+        refresh_tray_icon(hwnd);
+
         // Load user-configured global hotkeys (none pre-registered by default)
         let hk_cfg = hotkeys::load_config();
         if let Ok(mut guard) = HOTKEY_CONFIG.lock() {
@@ -170,16 +174,25 @@ pub fn run_tray_app() {
         }
         hotkeys::apply_hotkeys(hwnd, hk_cfg);
 
+        // Pre-warm hidden HUD + Direct2D GPU context (1x1 px idle) on UI thread
+        editor::prewarm_hud();
+
+        // Pre-warm system font cache & Windows.Media.Ocr availability in background
+        std::thread::spawn(|| {
+            let _ = editor::renderer::enumerate_system_fonts();
+            let _ = ocr::is_available();
+        });
+
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
 
+        editor::cleanup_hud();
         hotkeys::unregister_all(hwnd);
         KillTimer(hwnd, TIMER_UPDATE_CHECK);
         KillTimer(hwnd, TIMER_INITIAL_CHECK);
-        KillTimer(hwnd, TIMER_SINGLE_CLICK);
         remove_tray_icon(hwnd);
         cleanup_icons();
     }
@@ -213,10 +226,14 @@ fn current_tray_icon_and_tip() -> (HICON, String) {
                 ),
             )
         } else {
+            let click_desc = if PRIMARY_CLICK_FULLSCREEN.load(Ordering::SeqCst) {
+                "Clique esquerdo: tela inteira"
+            } else {
+                "Clique esquerdo: selecionar área"
+            };
             (
                 TRAY_ICON_NORMAL,
-                "YASCT — Screen Capture\n1 clique: selecionar área\n2 cliques: tela inteira\nBotão direito: menu"
-                    .to_string(),
+                format!("YASCT — Screen Capture\n{click_desc}\nBotão direito: menu"),
             )
         }
     }
@@ -316,6 +333,9 @@ unsafe fn show_context_menu(hwnd: HWND) {
 
         let item_area = to_wide("Selecionar Área");
         let item_full = to_wide("Capturar Tela Inteira");
+        let item_primary_sub = to_wide("Clique principal");
+        let item_primary_area = to_wide("Selecionar Área");
+        let item_primary_full = to_wide("Tela Inteira");
         let item_hotkeys = to_wide("Atalhos...");
         let item_startup = to_wide("Iniciar com o Windows");
         let item_updates_sub = to_wide("Atualizações");
@@ -326,6 +346,27 @@ unsafe fn show_context_menu(hwnd: HWND) {
 
         AppendMenuW(hmenu, MF_STRING, IDM_CAPTURE_AREA, item_area.as_ptr());
         AppendMenuW(hmenu, MF_STRING, IDM_CAPTURE_FULL, item_full.as_ptr());
+        AppendMenuW(hmenu, MF_SEPARATOR, 0, null());
+
+        // Submenu "Clique principal"
+        let hprimary = CreatePopupMenu();
+        if !hprimary.is_null() {
+            let is_full = PRIMARY_CLICK_FULLSCREEN.load(Ordering::SeqCst);
+            AppendMenuW(
+                hprimary,
+                MF_STRING | if !is_full { MF_CHECKED } else { MF_UNCHECKED },
+                IDM_PRIMARY_CLICK_AREA,
+                item_primary_area.as_ptr(),
+            );
+            AppendMenuW(
+                hprimary,
+                MF_STRING | if is_full { MF_CHECKED } else { MF_UNCHECKED },
+                IDM_PRIMARY_CLICK_FULL,
+                item_primary_full.as_ptr(),
+            );
+            AppendMenuW(hmenu, MF_POPUP, hprimary as usize, item_primary_sub.as_ptr());
+        }
+
         AppendMenuW(hmenu, MF_STRING, IDM_HOTKEYS, item_hotkeys.as_ptr());
         let startup_flags = MF_STRING
             | if START_WITH_WINDOWS.load(Ordering::SeqCst) {
@@ -592,7 +633,23 @@ fn handle_hotkeys_dialog(hwnd: HWND) {
     BUSY.store(false, Ordering::SeqCst);
 }
 
-fn handle_capture_action(hwnd: HWND, mode: CaptureMode) {
+fn primary_click_mode() -> CaptureMode {
+    if PRIMARY_CLICK_FULLSCREEN.load(Ordering::SeqCst) {
+        CaptureMode::FullScreen
+    } else {
+        CaptureMode::AreaSelection
+    }
+}
+
+fn handle_set_primary_click(hwnd: HWND, fullscreen: bool) {
+    PRIMARY_CLICK_FULLSCREEN.store(fullscreen, Ordering::SeqCst);
+    updater::set_primary_click_fullscreen(fullscreen);
+    unsafe {
+        refresh_tray_icon(hwnd);
+    }
+}
+
+fn handle_capture_action(hwnd: HWND, mode: CaptureMode, from_menu: bool) {
     if BUSY
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
@@ -600,8 +657,10 @@ fn handle_capture_action(hwnd: HWND, mode: CaptureMode) {
         return;
     }
 
-    // Small pause when launched from context menu so the menu fully disappears before BitBlt
-    std::thread::sleep(std::time::Duration::from_millis(80));
+    // Only pause briefly when launched from context menu so the popup menu disappears before BitBlt
+    if from_menu {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+    }
 
     if let Some(screen) = capture::capture_virtual_screen() {
         editor::run_capture_session(hwnd, &screen, mode);
@@ -627,23 +686,10 @@ unsafe extern "system" fn tray_wnd_proc(
                 let event = (lparam & 0xFFFF) as u32;
                 match event {
                     WM_LBUTTONUP => {
-                        if IGNORE_NEXT_LBUTTONUP.swap(false, Ordering::SeqCst) {
-                            return 0;
-                        }
-                        if !SINGLE_CLICK_PENDING.swap(true, Ordering::SeqCst) {
-                            let delay = GetDoubleClickTime().clamp(180, 300);
-                            SetTimer(hwnd, TIMER_SINGLE_CLICK, delay, None);
-                        }
-                    }
-                    WM_LBUTTONDBLCLK => {
-                        KillTimer(hwnd, TIMER_SINGLE_CLICK);
-                        SINGLE_CLICK_PENDING.store(false, Ordering::SeqCst);
-                        IGNORE_NEXT_LBUTTONUP.store(true, Ordering::SeqCst);
-                        handle_capture_action(hwnd, CaptureMode::FullScreen);
+                        // Instant capture on primary click (no double-click timer delay!)
+                        handle_capture_action(hwnd, primary_click_mode(), false);
                     }
                     WM_RBUTTONUP => {
-                        KillTimer(hwnd, TIMER_SINGLE_CLICK);
-                        SINGLE_CLICK_PENDING.store(false, Ordering::SeqCst);
                         show_context_menu(hwnd);
                     }
                     _ => {}
@@ -651,16 +697,11 @@ unsafe extern "system" fn tray_wnd_proc(
                 0
             }
             WM_TRIGGER_CAPTURE => {
-                handle_capture_action(hwnd, CaptureMode::AreaSelection);
+                handle_capture_action(hwnd, primary_click_mode(), false);
                 0
             }
             WM_TIMER => {
-                if wparam == TIMER_SINGLE_CLICK {
-                    KillTimer(hwnd, TIMER_SINGLE_CLICK);
-                    if SINGLE_CLICK_PENDING.swap(false, Ordering::SeqCst) {
-                        handle_capture_action(hwnd, CaptureMode::AreaSelection);
-                    }
-                } else if wparam == TIMER_INITIAL_CHECK {
+                if wparam == TIMER_INITIAL_CHECK {
                     KillTimer(hwnd, TIMER_INITIAL_CHECK);
                     if AUTO_UPDATE_ENABLED.load(Ordering::SeqCst) {
                         spawn_background_update_check(hwnd);
@@ -679,17 +720,19 @@ unsafe extern "system" fn tray_wnd_proc(
             WM_HOTKEY => {
                 let id = wparam as i32;
                 if id == HOTKEY_ID_AREA {
-                    handle_capture_action(hwnd, CaptureMode::AreaSelection);
+                    handle_capture_action(hwnd, CaptureMode::AreaSelection, false);
                 } else if id == HOTKEY_ID_FULL {
-                    handle_capture_action(hwnd, CaptureMode::FullScreen);
+                    handle_capture_action(hwnd, CaptureMode::FullScreen, false);
                 }
                 0
             }
             WM_COMMAND => {
                 let cmd = wparam & 0xFFFF;
                 match cmd {
-                    IDM_CAPTURE_AREA => handle_capture_action(hwnd, CaptureMode::AreaSelection),
-                    IDM_CAPTURE_FULL => handle_capture_action(hwnd, CaptureMode::FullScreen),
+                    IDM_CAPTURE_AREA => handle_capture_action(hwnd, CaptureMode::AreaSelection, true),
+                    IDM_CAPTURE_FULL => handle_capture_action(hwnd, CaptureMode::FullScreen, true),
+                    IDM_PRIMARY_CLICK_AREA => handle_set_primary_click(hwnd, false),
+                    IDM_PRIMARY_CLICK_FULL => handle_set_primary_click(hwnd, true),
                     IDM_HOTKEYS => handle_hotkeys_dialog(hwnd),
                     IDM_TOGGLE_STARTUP => handle_toggle_startup(hwnd),
                     IDM_APPLY_UPDATE => {

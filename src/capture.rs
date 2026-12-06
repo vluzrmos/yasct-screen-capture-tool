@@ -2,7 +2,7 @@ use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection,
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST,
     MONITORINFO, MonitorFromPoint, ReleaseDC, SRCCOPY, SelectObject,
 };
@@ -101,26 +101,19 @@ pub fn capture_virtual_screen() -> Option<CapturedScreen> {
         }
 
         let old_bmp = SelectObject(mem_dc, bmp);
-        BitBlt(
-            mem_dc,
-            0,
-            0,
-            vw,
-            vh,
-            screen_dc,
-            vx,
-            vy,
-            SRCCOPY | CAPTUREBLT,
-        );
+        // Use fast SRCCOPY (without CAPTUREBLT) to avoid DWM layered-window flush stall (~150-250ms)
+        BitBlt(mem_dc, 0, 0, vw, vh, screen_dc, vx, vy, SRCCOPY);
 
-        let byte_len = (vw as usize) * (vh as usize) * 4;
-        let src = std::slice::from_raw_parts(bits as *const u8, byte_len);
-        let mut bgra = vec![0u8; byte_len];
-        bgra.copy_from_slice(src);
-        // Ensure opaque alpha for Direct2D premultiplied bitmaps
-        for chunk in bgra.chunks_exact_mut(4) {
-            chunk[3] = 0xFF;
+        let pixel_count = (vw as usize) * (vh as usize);
+        let byte_len = pixel_count * 4;
+        let src_u32 = std::slice::from_raw_parts(bits as *const u32, pixel_count);
+        let mut bgra = Vec::with_capacity(byte_len);
+        // Copy pixels and force opaque alpha (0xFF00_0000) in a single SIMD-friendly u32 pass
+        let dst_ptr = bgra.as_mut_ptr() as *mut u32;
+        for i in 0..pixel_count {
+            *dst_ptr.add(i) = *src_u32.get_unchecked(i) | 0xFF00_0000;
         }
+        bgra.set_len(byte_len);
 
         SelectObject(mem_dc, old_bmp);
         DeleteObject(bmp);

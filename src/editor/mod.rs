@@ -3,6 +3,7 @@ pub mod layout;
 pub mod model;
 pub mod renderer;
 
+use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use std::sync::Once;
 
@@ -44,8 +45,94 @@ use model::{
     ToolKind, make_circle_annotation, make_ellipse_annotation,
 };
 use renderer::{
-    EditorRenderer, LiveRenderState, enumerate_system_fonts, measure_text_size, render_final_bgra,
+    EditorRenderer, LiveRenderState, PersistentHud, enumerate_system_fonts, measure_text_size,
+    render_final_bgra,
 };
+
+thread_local! {
+    static PERSISTENT_HUD: RefCell<Option<PersistentHud>> = const { RefCell::new(None) };
+}
+
+unsafe fn create_hud_window() -> HWND {
+    unsafe {
+        let hinstance = GetModuleHandleW(null());
+        let class_name = to_wide(EDITOR_CLASS_NAME);
+        REGISTER_EDITOR_CLASS.call_once(|| {
+            let app_icon = LoadImageW(
+                hinstance,
+                1usize as *const u16,
+                IMAGE_ICON,
+                32,
+                32,
+                LR_DEFAULTCOLOR,
+            ) as HICON;
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(editor_wnd_proc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: hinstance,
+                hIcon: app_icon,
+                hCursor: LoadCursorW(null_mut(), IDC_CROSS),
+                hbrBackground: null_mut(),
+                lpszMenuName: null(),
+                lpszClassName: class_name.as_ptr(),
+                hIconSm: app_icon,
+            };
+            RegisterClassExW(&wc);
+        });
+
+        let title = to_wide("YASCT — Captura de Tela");
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            class_name.as_ptr(),
+            title.as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            null_mut(),
+            null_mut(),
+            hinstance,
+            null(),
+        )
+    }
+}
+
+/// Pre-warms the hidden HUD window + Direct2D/DirectWrite GPU context at 1x1 px on app startup.
+pub fn prewarm_hud() {
+    PERSISTENT_HUD.with(|cell| {
+        if cell.borrow().is_some() {
+            return;
+        }
+        let hwnd = unsafe { create_hud_window() };
+        if hwnd.is_null() {
+            return;
+        }
+        if let Ok(hud) = PersistentHud::new(hwnd) {
+            *cell.borrow_mut() = Some(hud);
+        } else {
+            unsafe {
+                DestroyWindow(hwnd);
+            }
+        }
+    });
+}
+
+/// Destroys the persistent hidden HUD window on app exit.
+pub fn cleanup_hud() {
+    PERSISTENT_HUD.with(|cell| {
+        if let Some(hud) = cell.borrow_mut().take() {
+            let hwnd = hud.hwnd;
+            drop(hud);
+            unsafe {
+                DestroyWindow(hwnd);
+            }
+        }
+    });
+}
 
 static REGISTER_EDITOR_CLASS: Once = Once::new();
 const EDITOR_CLASS_NAME: &str = "YasctCaptureEditorOverlayClass";
@@ -70,7 +157,7 @@ struct EditorState<'a> {
     hwnd: HWND,
     tray_hwnd: HWND,
     screen: &'a CapturedScreen,
-    renderer: EditorRenderer,
+    renderer: EditorRenderer<'a>,
     doc: EditorDocument,
     monitor_rect: RectF,
     ocr_available: bool,
@@ -717,70 +804,70 @@ impl<'a> EditorState<'a> {
 }
 
 pub fn run_capture_session(tray_hwnd: HWND, screen: &CapturedScreen, mode: CaptureMode) {
-    unsafe {
-        let hinstance = GetModuleHandleW(null());
-        let class_name = to_wide(EDITOR_CLASS_NAME);
-        REGISTER_EDITOR_CLASS.call_once(|| {
-            let app_icon = LoadImageW(
-                hinstance,
-                1usize as *const u16,
-                IMAGE_ICON,
-                32,
-                32,
-                LR_DEFAULTCOLOR,
-            ) as HICON;
-            let wc = WNDCLASSEXW {
-                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                style: CS_HREDRAW | CS_VREDRAW,
-                lpfnWndProc: Some(editor_wnd_proc),
-                cbClsExtra: 0,
-                cbWndExtra: 0,
-                hInstance: hinstance,
-                hIcon: app_icon,
-                hCursor: LoadCursorW(null_mut(), IDC_CROSS),
-                hbrBackground: null_mut(),
-                lpszMenuName: null(),
-                lpszClassName: class_name.as_ptr(),
-                hIconSm: app_icon,
-            };
-            RegisterClassExW(&wc);
-        });
+    // Take pre-warmed PersistentHud (or create it on-demand if not yet initialized)
+    let mut hud = match PERSISTENT_HUD.with(|cell| cell.borrow_mut().take()) {
+        Some(h) => h,
+        None => {
+            let hwnd = unsafe { create_hud_window() };
+            if hwnd.is_null() {
+                return;
+            }
+            match PersistentHud::new(hwnd) {
+                Ok(h) => h,
+                Err(e) => {
+                    unsafe { DestroyWindow(hwnd) };
+                    show_modern_dialog(
+                        DialogKind::Warning,
+                        "YASCT — Erro gráfico",
+                        "Não foi possível iniciar o editor Direct2D",
+                        &e,
+                        None,
+                        None,
+                    );
+                    return;
+                }
+            }
+        }
+    };
 
-        let title = to_wide("YASCT — Captura de Tela");
-        let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-            class_name.as_ptr(),
-            title.as_ptr(),
-            WS_POPUP,
+    let hwnd = hud.hwnd;
+    unsafe {
+        // Restore topmost toolwindow style and resize hidden HUD to virtual desktop bounds
+        SetWindowLongPtrW(
+            hwnd,
+            GWL_EXSTYLE,
+            (WS_EX_TOPMOST | WS_EX_TOOLWINDOW) as isize,
+        );
+        SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP as isize);
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
             screen.virtual_x,
             screen.virtual_y,
             screen.width,
             screen.height,
-            null_mut(),
-            null_mut(),
-            hinstance,
-            null(),
+            SWP_NOACTIVATE | SWP_FRAMECHANGED,
         );
-        if hwnd.is_null() {
+    }
+
+    let renderer = match EditorRenderer::from_hud(&mut hud, screen) {
+        Ok(r) => r,
+        Err(e) => {
+            hud.shrink_to_idle();
+            PERSISTENT_HUD.with(|cell| *cell.borrow_mut() = Some(hud));
+            show_modern_dialog(
+                DialogKind::Warning,
+                "YASCT — Erro gráfico",
+                "Não foi possível preparar o editor Direct2D",
+                &e,
+                None,
+                None,
+            );
             return;
         }
+    };
 
-        let renderer = match EditorRenderer::new(hwnd, screen) {
-            Ok(r) => r,
-            Err(e) => {
-                DestroyWindow(hwnd);
-                show_modern_dialog(
-                    DialogKind::Warning,
-                    "YASCT — Erro gráfico",
-                    "Não foi possível iniciar o editor Direct2D",
-                    &e,
-                    None,
-                    None,
-                );
-                return;
-            }
-        };
-
+    unsafe {
         let monitor_rect = RectF {
             left: screen.active_monitor_local.left as f32,
             top: screen.active_monitor_local.top as f32,
@@ -889,14 +976,31 @@ pub fn run_capture_session(tray_hwnd: HWND, screen: &CapturedScreen, mode: Captu
         KillTimer(hwnd, TIMER_TOAST);
         KillTimer(hwnd, TIMER_MINIMIZE_AFTER_SHARE);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-        DestroyWindow(hwnd);
+        ShowWindow(hwnd, SW_HIDE);
 
         while PeekMessageW(&mut msg, hwnd, 0, 0, PM_NOREMOVE) != 0 {
             if GetMessageW(&mut msg, hwnd, 0, 0) <= 0 {
                 break;
             }
         }
+
+        // Drop state (and its screen_bitmap) BEFORE shrinking HUD swapchain to 1x1 px!
+        drop(state);
+
+        // Shrink GPU backbuffer to 1x1 px to free fullscreen VRAM while staying pre-warmed
+        SetWindowPos(
+            hwnd,
+            HWND_NOTOPMOST,
+            0,
+            0,
+            1,
+            1,
+            SWP_NOACTIVATE,
+        );
     }
+
+    hud.shrink_to_idle();
+    PERSISTENT_HUD.with(|cell| *cell.borrow_mut() = Some(hud));
 }
 
 fn lparam_pt(lparam: LPARAM) -> PointF {

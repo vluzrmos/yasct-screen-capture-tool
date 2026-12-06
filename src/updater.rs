@@ -31,6 +31,7 @@ const CHECKSUMS_ASSET_NAME: &str = "SHA256SUMS.txt";
 const REG_SUBKEY: &str = "Software\\YASCT";
 const REG_VALUE_AUTO_UPDATE: &str = "AutoUpdateCheck";
 const REG_VALUE_START_WITH_WINDOWS: &str = "StartWithWindows";
+const REG_VALUE_PRIMARY_CLICK_FULL: &str = "PrimaryClickFullScreen";
 const REG_RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const REG_RUN_VALUE_NAME: &str = "YASCT";
 const INTERNET_SCHEME_HTTPS: i32 = 2;
@@ -123,6 +124,65 @@ pub fn set_auto_update_enabled(enabled: bool) {
 
         let val_name = to_wide(REG_VALUE_AUTO_UPDATE);
         let data: u32 = if enabled { 1 } else { 0 };
+        RegSetValueExW(
+            hkey,
+            val_name.as_ptr(),
+            0,
+            REG_DWORD,
+            &data as *const u32 as *const u8,
+            std::mem::size_of::<u32>() as u32,
+        );
+        RegCloseKey(hkey);
+    }
+}
+
+/// Reads whether primary left-click on the tray icon triggers Full Screen (`true`)
+/// or Area Selection (`false`, default).
+pub fn is_primary_click_fullscreen() -> bool {
+    unsafe {
+        let subkey = to_wide(REG_SUBKEY);
+        let mut hkey: HKEY = null_mut();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+            return false;
+        }
+        let val_name = to_wide(REG_VALUE_PRIMARY_CLICK_FULL);
+        let mut val_type: u32 = 0;
+        let mut data: u32 = 0;
+        let mut data_len: u32 = std::mem::size_of::<u32>() as u32;
+        let rc = RegQueryValueExW(
+            hkey,
+            val_name.as_ptr(),
+            null_mut(),
+            &mut val_type,
+            &mut data as *mut u32 as *mut u8,
+            &mut data_len,
+        );
+        RegCloseKey(hkey);
+        rc == 0 && val_type == REG_DWORD && data != 0
+    }
+}
+
+/// Persists primary left-click behavior (`false` = Area Selection, `true` = Full Screen).
+pub fn set_primary_click_fullscreen(fullscreen: bool) {
+    unsafe {
+        let subkey = to_wide(REG_SUBKEY);
+        let mut hkey: HKEY = null_mut();
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            null(),
+            &mut hkey,
+            null_mut(),
+        ) != 0
+        {
+            return;
+        }
+        let val_name = to_wide(REG_VALUE_PRIMARY_CLICK_FULL);
+        let data: u32 = if fullscreen { 1 } else { 0 };
         RegSetValueExW(
             hkey,
             val_name.as_ptr(),

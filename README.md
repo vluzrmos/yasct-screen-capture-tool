@@ -19,10 +19,9 @@ Escrita em Rust nativo com **Win32 + Direct2D + DirectWrite + WIC + WinRT** (~81
 ## Recursos
 
 - **Sempre na bandeja do sistema (System Tray):** abre silenciosamente ao lado do relógio, sem janela de console, com `PerMonitorV2` DPI awareness e proteção de instância única.
-- **Ativação rápida no ícone da bandeja:**
-  - **1 clique esquerdo:** ativa a captura por **seleção de área** (multi-monitor, congela a tela e escurece o fundo; `ESC` ou botão direito cancela).
-  - **2 cliques esquerdos:** captura a **tela inteira** e abre diretamente no editor de marcações.
-  - **Clique direito:** menu com **Selecionar Área**, **Capturar Tela Inteira**, **Atalhos...**, **Iniciar com o Windows** (marcado por padrão), **Atualizações**, **Sobre o YASCT** e **Fechar App**.
+- **Ativação instantânea no ícone da bandeja (sem delay de duplo clique):**
+  - **Clique esquerdo (1 clique):** inicia imediatamente a captura configurada como principal (**Seleção de Área** por padrão; configurável para **Tela Inteira** pelo menu).
+  - **Clique direito:** menu com **Selecionar Área**, **Capturar Tela Inteira**, **Clique principal** (*Selecionar Área* / *Tela Inteira*), **Atalhos...**, **Iniciar com o Windows** (marcado por padrão), **Atualizações**, **Sobre o YASCT** e **Fechar App**.
 - **Atalhos globais configuráveis (`Atalhos...`):**
   - Nenhum atalho vem pré-cadastrado; configure livremente atalhos globais para **Captura de área de seleção** e **Captura de tela inteira**.
   - Proteção dupla contra conflitos: bloqueia atalhos padrão do Windows/sistema e testa em tempo real via `RegisterHotKey`, impedindo sobrescrever qualquer atalho já em uso pelo Windows ou por outro aplicativo.
@@ -88,8 +87,7 @@ Escrita em Rust nativo com **Win32 + Direct2D + DirectWrite + WIC + WinRT** (~81
 
 | Atalho | Ação |
 | --- | --- |
-| **1 clique** no ícone da bandeja | Capturar selecionando área |
-| **2 cliques** no ícone da bandeja | Capturar tela inteira |
+| **Clique esquerdo** no ícone da bandeja | Captura instantânea (Área ou Tela Inteira, configurável no menu) |
 | **Clique direito** no ícone | Abrir menu de opções |
 | **Scroll do mouse** / `+` / `-` | Zoom centrado no cursor (`25%` – `800%`) |
 | `Ctrl+0` | Redefinir zoom para `100%` |
@@ -150,7 +148,7 @@ cargo test
 │   └── demo-qr-ocr.gif      # Demonstração de leitura de QR Code e OCR offline
 ├── src/
 │   ├── main.rs              # Ponto de entrada, DPI PerMonitorV2, WinRT STA e instância única
-│   ├── tray.rs              # Bandeja do sistema (1 clique vs 2 cliques, menu e badge de update)
+│   ├── tray.rs              # Bandeja do sistema (clique instantâneo configurável, menu e badge)
 │   ├── capture.rs           # Captura da tela virtual multi-monitor (BGRA 32-bit)
 │   ├── editor/
 │   │   ├── mod.rs           # Overlay interativo, eventos de mouse/teclado e estado do editor
