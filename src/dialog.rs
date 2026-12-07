@@ -34,7 +34,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::updater::{self, CURRENT_VERSION, CheckOutcome, UpdateInfo};
-use crate::win_util::{copy_to_clipboard, save_text_file_dialog, to_wide};
+use crate::win_util::{
+    copy_to_clipboard, save_text_file_dialog, show_save_error_dialog, to_wide,
+};
 
 static REGISTER_DIALOG_CLASS: Once = Once::new();
 const DIALOG_CLASS_NAME: &str = "YasctModernDialogClass";
@@ -1075,11 +1077,15 @@ unsafe extern "system" fn dialog_wnd_proc(
                                                 Some(format!("Salvo em {fname}"));
                                             SetTimer(hwnd, TIMER_FEEDBACK_RESET, 2200, None);
                                         }
-                                        Err(_) => {
+                                        Err(err) => {
+                                            let outcome = show_save_error_dialog(hwnd, &path, &err);
                                             state.feedback_btn = None;
-                                            state.feedback_text =
-                                                Some("Erro ao salvar arquivo".to_string());
-                                            SetTimer(hwnd, TIMER_FEEDBACK_RESET, 2200, None);
+                                            state.feedback_text = Some(if outcome.is_cfa_block {
+                                                "Bloqueado pelo Windows Defender".to_string()
+                                            } else {
+                                                "Erro ao salvar arquivo".to_string()
+                                            });
+                                            SetTimer(hwnd, TIMER_FEEDBACK_RESET, 2800, None);
                                         }
                                     }
                                 }

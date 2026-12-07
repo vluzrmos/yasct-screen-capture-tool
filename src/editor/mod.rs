@@ -30,7 +30,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::capture::{CaptureMode, CapturedScreen};
 use crate::dialog::{DialogKind, show_modern_dialog};
-use crate::export::{copy_image_to_clipboard, save_image_with_dialog, share_image_native};
+use crate::export::{
+    SaveDialogResult, copy_image_to_clipboard, save_image_with_dialog, share_image_native,
+};
 use crate::ocr;
 use crate::qr;
 use crate::tray::show_balloon;
@@ -524,7 +526,7 @@ impl<'a> EditorState<'a> {
                 Ok((bgra, w, h)) => {
                     unsafe { ShowWindow(self.hwnd, SW_HIDE) };
                     match save_image_with_dialog(self.tray_hwnd, &bgra, w, h) {
-                        Ok(Some(path)) => {
+                        Ok(SaveDialogResult::Saved(path)) => {
                             if !self.tray_hwnd.is_null() {
                                 show_balloon(
                                     self.tray_hwnd,
@@ -534,12 +536,26 @@ impl<'a> EditorState<'a> {
                             }
                             self.done = true;
                         }
-                        Ok(None) => {
+                        Ok(SaveDialogResult::Cancelled) => {
                             unsafe {
                                 ShowWindow(self.hwnd, SW_SHOW);
                                 SetForegroundWindow(self.hwnd);
                             }
                             self.invalidate();
+                        }
+                        Ok(SaveDialogResult::Failed {
+                            toast_message,
+                            opened_defender_settings,
+                        }) => {
+                            if opened_defender_settings {
+                                self.minimize_to_taskbar();
+                            } else {
+                                unsafe {
+                                    ShowWindow(self.hwnd, SW_SHOW);
+                                    SetForegroundWindow(self.hwnd);
+                                }
+                                self.set_toast(toast_message);
+                            }
                         }
                         Err(e) => {
                             unsafe {

@@ -110,6 +110,23 @@ A cada release publicada (tag `v*`), o GitHub Actions gera automaticamente:
 
 ---
 
+## Problemas Conhecidos
+
+### Erro ao salvar em pastas do OneDrive, Documentos, Imagens ou Área de Trabalho (`"O sistema não pode encontrar o arquivo especificado"`)
+
+- **Causa:** Quando o recurso **Acesso Controlado a Pastas** (*Controlled Folder Access* / proteção contra ransomware) do **Windows Defender** está ativado, o Windows bloqueia qualquer executável que não esteja na lista de permissões ao tentar gravar nessas pastas protegidas (incluindo pastas sincronizadas do OneDrive mapeadas para `Documentos`, `Imagens` ou `Área de Trabalho`). O driver do Defender devolve `os error 2` (`ERROR_FILE_NOT_FOUND`), exibido como *"O sistema não pode encontrar o arquivo especificado"*.
+- **Como resolver (pela interface do Windows):**
+  1. Ao tentar salvar e ver o aviso do YASCT, clique em **Sim** para abrir diretamente a página de proteção contra ransomware — ou abra manualmente **Segurança do Windows** → **Proteção contra vírus e ameaças** → **Gerenciar proteção contra ransomware**.
+  2. Clique em **Permitir um app por meio de Acesso a pastas controladas** → **+ Adicionar um aplicativo permitido**.
+  3. Selecione **Aplicativos bloqueados recentemente** (o `yasct.exe` aparecerá listado) ou informe manualmente o caminho do executável (por padrão, `%LOCALAPPDATA%\Programs\YASCT\yasct.exe`).
+- **Como resolver via PowerShell (como Administrador):**
+  ```powershell
+  Add-MpPreference -ControlledFolderAccessAllowedApplications "$env:LOCALAPPDATA\Programs\YASCT\yasct.exe"
+  ```
+  *(Se estiver usando o executável portátil `yasct-portable-x64.exe`, substitua pelo caminho completo de onde você o salvou.)*
+
+---
+
 ## Como compilar
 
 Requisitos: [Rust](https://rustup.rs/) (toolchain `x86_64-pc-windows-msvc`) no Windows 10 ou Windows 11.
@@ -127,7 +144,7 @@ target\release\yasct.exe
 
 ## Testes
 
-O projeto possui **24 testes automatizados** cobrindo transformações de zoom/pan, camada vetorial (hit-test, mover, redimensionar marcações e a própria área de captura com e sem `Shift`, remover individualmente, limpar tudo, desfazer/refazer), layout inteligente sem sobreposição das barras, filtro e scrollbar do dropdown de fontes, renderização offscreen `1:1` bit-a-bit exata (Estrela, Coração, Seta e Texto), decodificação de QR Code, OCR offline ponta a ponta com reconstrução de tabelas/colunas (`Windows.Media.Ocr`), validação de atalhos globais e atualizador (`semver` / `SHA-256`):
+O projeto possui **26 testes automatizados** cobrindo transformações de zoom/pan, camada vetorial (hit-test, mover, redimensionar marcações e a própria área de captura com e sem `Shift`, remover individualmente, limpar tudo, desfazer/refazer), layout inteligente sem sobreposição das barras, filtro e scrollbar do dropdown de fontes, renderização offscreen `1:1` bit-a-bit exata (Estrela, Coração, Seta e Texto), decodificação de QR Code, OCR offline ponta a ponta com reconstrução de tabelas/colunas (`Windows.Media.Ocr`), validação de atalhos globais, diagnóstico de bloqueio por Acesso Controlado a Pastas ao salvar e atualizador (`semver` / `SHA-256`):
 
 ```powershell
 cargo test

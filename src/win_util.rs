@@ -1,6 +1,6 @@
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::HWND;
@@ -12,12 +12,16 @@ use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+};
 use windows_sys::Win32::UI::Controls::Dialogs::{
     CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, DI_NORMAL, DrawIconEx, HICON, ICONINFO, SW_SHOWNORMAL,
+    CreateIconIndirect, DI_NORMAL, DrawIconEx, HICON, ICONINFO, IDYES, MB_ICONERROR,
+    MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_YESNO, MessageBoxW, SW_SHOWNORMAL,
 };
 
 const CF_UNICODETEXT: u32 = 13;
@@ -102,9 +106,9 @@ pub fn modern_save_file_dialog(
             CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
 
         if let Ok(mut opts) = dialog.GetOptions() {
-            // FOS_NOTESTFILECREATE: por padrão o diálogo cria um arquivo de teste no
-            // destino antes de confirmar; em pastas na nuvem (OneDrive Files On-Demand)
-            // isso falha com "Arquivo não encontrado. Verifique o nome do arquivo...".
+            // FOS_NOTESTFILECREATE: evita erros genéricos prematuros no diálogo em pastas do
+            // OneDrive (Files On-Demand) ou sob Acesso Controlado a Pastas, permitindo que o
+            // YASCT capture falhas reais de gravação e exiba o diagnóstico adequado ao usuário.
             opts |= FOS_OVERWRITEPROMPT
                 | FOS_NOCHANGEDIR
                 | FOS_FORCEFILESYSTEM
@@ -153,6 +157,140 @@ pub fn save_text_file_dialog(owner: HWND, default_name: &str) -> Option<PathBuf>
         "txt",
         &[("Arquivo de texto (*.txt)", "*.txt"), ("Todos os arquivos (*.*)", "*.*")],
     )
+}
+
+const CFA_REG_SUBKEY: &str =
+    r"SOFTWARE\Microsoft\Windows Defender\Windows Defender Exploit Guard\Controlled Folder Access";
+const CFA_SETTINGS_URI: &str = "windowsdefender://ransomwareprotection";
+
+/// Queries Windows Defender Controlled Folder Access (`EnableControlledFolderAccess`) from HKLM.
+pub fn is_controlled_folder_access_enabled() -> Option<bool> {
+    unsafe {
+        let subkey = to_wide(CFA_REG_SUBKEY);
+        let mut hkey: HKEY = null_mut();
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+            return None;
+        }
+        let val_w = to_wide("EnableControlledFolderAccess");
+        let mut val_type: u32 = 0;
+        let mut data: u32 = 0;
+        let mut data_len: u32 = std::mem::size_of::<u32>() as u32;
+        let rc = RegQueryValueExW(
+            hkey,
+            val_w.as_ptr(),
+            null_mut(),
+            &mut val_type,
+            &mut data as *mut u32 as *mut u8,
+            &mut data_len,
+        );
+        RegCloseKey(hkey);
+        if rc == 0 && val_type == REG_DWORD {
+            Some(data == 1)
+        } else {
+            None
+        }
+    }
+}
+
+fn classify_controlled_folder_access(
+    parent_exists: bool,
+    err: &std::io::Error,
+    cfa_enabled: Option<bool>,
+) -> bool {
+    if !parent_exists {
+        return false;
+    }
+    if err.kind() == std::io::ErrorKind::NotFound || err.raw_os_error() == Some(2) {
+        return cfa_enabled != Some(false);
+    }
+    if err.kind() == std::io::ErrorKind::PermissionDenied || err.raw_os_error() == Some(5) {
+        return cfa_enabled == Some(true);
+    }
+    false
+}
+
+/// Returns `true` when saving to `path` failed in a pattern characteristic of Windows Defender
+/// Controlled Folder Access (the target directory exists, yet file creation returned NotFound/PermissionDenied).
+pub fn is_likely_controlled_folder_access_error(path: &Path, err: &std::io::Error) -> bool {
+    let parent_exists = path.parent().is_some_and(|p| p.is_dir());
+    let cfa_enabled = is_controlled_folder_access_enabled();
+    classify_controlled_folder_access(parent_exists, err, cfa_enabled)
+}
+
+pub struct SaveErrorOutcome {
+    pub is_cfa_block: bool,
+    pub opened_defender_settings: bool,
+    pub toast_message: String,
+}
+
+/// Formats `(title, body)` for the save-error dialog depending on whether Controlled Folder Access
+/// likely blocked the write.
+pub fn format_save_error_message(
+    path: &Path,
+    err: &std::io::Error,
+    is_cfa: bool,
+    exe_path: Option<&Path>,
+) -> (String, String) {
+    if is_cfa {
+        let exe_display = exe_path
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "yasct.exe".to_string());
+        let title = "YASCT — Salvamento bloqueado pelo Windows".to_string();
+        let body = format!(
+            "Não foi possível salvar o arquivo em:\n{}\n\n\
+            O recurso \"Acesso Controlado a Pastas\" do Windows Defender (proteção contra ransomware) \
+            impediu que o YASCT gravasse nessa pasta protegida (como Documentos, Imagens, Área de Trabalho ou OneDrive).\n\n\
+            Para permitir o salvamento:\n\
+            1. Clique em \"Sim\" abaixo para abrir a Proteção contra ransomware do Windows.\n\
+            2. Acesse \"Permitir um app por meio de Acesso a pastas controladas\" → \"+ Adicionar um aplicativo permitido\" → \"Aplicativos bloqueados recentemente\" (ou selecione:\n{exe_display}).\n\n\
+            Deseja abrir as configurações de Proteção contra ransomware do Windows agora?",
+            path.display()
+        );
+        (title, body)
+    } else {
+        let title = "YASCT — Erro ao salvar arquivo".to_string();
+        let body = format!(
+            "Não foi possível salvar o arquivo em:\n{}\n\nDetalhes: {err}",
+            path.display()
+        );
+        (title, body)
+    }
+}
+
+/// Shows a native Windows dialog explaining why saving failed, offering a one-click shortcut
+/// to Windows Security Ransomware Protection when Controlled Folder Access is detected.
+pub fn show_save_error_dialog(owner: HWND, path: &Path, err: &std::io::Error) -> SaveErrorOutcome {
+    let is_cfa = is_likely_controlled_folder_access_error(path, err);
+    let exe = std::env::current_exe().ok();
+    let (title, body) = format_save_error_message(path, err, is_cfa, exe.as_deref());
+    let title_w = to_wide(&title);
+    let body_w = to_wide(&body);
+
+    let flags = if is_cfa {
+        MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND
+    } else {
+        MB_OK | MB_ICONERROR | MB_SETFOREGROUND
+    };
+
+    let res = unsafe { MessageBoxW(owner, body_w.as_ptr(), title_w.as_ptr(), flags) };
+    let opened_defender_settings = if is_cfa && res == IDYES {
+        open_url(CFA_SETTINGS_URI);
+        true
+    } else {
+        false
+    };
+
+    let toast_message = if is_cfa {
+        "Bloqueado pelo Acesso Controlado a Pastas do Windows".to_string()
+    } else {
+        format!("Falha ao salvar arquivo: {err}")
+    };
+
+    SaveErrorOutcome {
+        is_cfa_block: is_cfa,
+        opened_defender_settings,
+        toast_message,
+    }
 }
 
 /// Opens the native Windows color picker dialog (`ChooseColorW`).
@@ -318,5 +456,89 @@ pub fn create_badged_tray_icon(base_icon: HICON) -> HICON {
         DeleteObject(hbm_color);
         DeleteObject(hbm_mask);
         hicon
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn classifies_controlled_folder_access_errors() {
+        let not_found_kind = Error::from(ErrorKind::NotFound);
+        let not_found_raw = Error::from_raw_os_error(2);
+        let perm_denied_kind = Error::from(ErrorKind::PermissionDenied);
+        let perm_denied_raw = Error::from_raw_os_error(5);
+        let other = Error::from(ErrorKind::Other);
+
+        assert!(!classify_controlled_folder_access(
+            false,
+            &not_found_kind,
+            Some(true)
+        ));
+        assert!(classify_controlled_folder_access(
+            true,
+            &not_found_kind,
+            Some(true)
+        ));
+        assert!(classify_controlled_folder_access(
+            true,
+            &not_found_raw,
+            None
+        ));
+        assert!(!classify_controlled_folder_access(
+            true,
+            &not_found_kind,
+            Some(false)
+        ));
+
+        assert!(classify_controlled_folder_access(
+            true,
+            &perm_denied_kind,
+            Some(true)
+        ));
+        assert!(classify_controlled_folder_access(
+            true,
+            &perm_denied_raw,
+            Some(true)
+        ));
+        assert!(!classify_controlled_folder_access(
+            true,
+            &perm_denied_kind,
+            Some(false)
+        ));
+        assert!(!classify_controlled_folder_access(
+            true,
+            &perm_denied_kind,
+            None
+        ));
+
+        assert!(!classify_controlled_folder_access(
+            true,
+            &other,
+            Some(true)
+        ));
+    }
+
+    #[test]
+    fn formats_cfa_and_generic_save_error_messages() {
+        let target = Path::new(r"C:\Users\alice\OneDrive\Documentos\YASCT_1.png");
+        let exe = Path::new(r"C:\Users\alice\AppData\Local\Programs\YASCT\yasct.exe");
+        let err = Error::from_raw_os_error(2);
+
+        let (cfa_title, cfa_body) =
+            format_save_error_message(target, &err, true, Some(exe));
+        assert!(cfa_title.contains("bloqueado"));
+        assert!(cfa_body.contains("Acesso Controlado a Pastas"));
+        assert!(cfa_body.contains(&target.display().to_string()));
+        assert!(cfa_body.contains(&exe.display().to_string()));
+
+        let (gen_title, gen_body) =
+            format_save_error_message(target, &err, false, Some(exe));
+        assert!(gen_title.contains("Erro ao salvar"));
+        assert!(gen_body.contains(&target.display().to_string()));
+        assert!(gen_body.contains(&err.to_string()));
+        assert!(!gen_body.contains("Acesso Controlado a Pastas"));
     }
 }

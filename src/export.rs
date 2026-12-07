@@ -18,7 +18,7 @@ use windows_sys::Win32::System::DataExchange::{
 };
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 
-use crate::win_util::{modern_save_file_dialog, to_wide};
+use crate::win_util::{modern_save_file_dialog, show_save_error_dialog, to_wide};
 
 const CF_DIB: u32 = 8;
 
@@ -127,13 +127,22 @@ pub fn copy_image_to_clipboard(bgra: &[u8], width: u32, height: u32) -> Result<(
     Ok(())
 }
 
+pub enum SaveDialogResult {
+    Saved(PathBuf),
+    Cancelled,
+    Failed {
+        toast_message: String,
+        opened_defender_settings: bool,
+    },
+}
+
 /// Opens the modern Windows `IFileSaveDialog` (OneDrive/cloud-safe) and saves the image in PNG/JPEG/BMP/WebP.
 pub fn save_image_with_dialog(
     owner: HWND,
     bgra: &[u8],
     width: u32,
     height: u32,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<SaveDialogResult, String> {
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -153,7 +162,7 @@ pub fn save_image_with_dialog(
             ("Todos os arquivos (*.*)", "*.*"),
         ],
     ) else {
-        return Ok(None);
+        return Ok(SaveDialogResult::Cancelled);
     };
 
     let ext = path
@@ -163,30 +172,41 @@ pub fn save_image_with_dialog(
         .to_ascii_lowercase();
 
     let img = bgra_to_rgba_image(bgra, width, height)?;
+    let mut bytes = Vec::new();
     match ext.as_str() {
         "jpg" | "jpeg" => {
             let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
-            let mut file = std::fs::File::create(&path)
-                .map_err(|e| format!("Falha ao criar arquivo JPEG: {e}"))?;
-            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 95);
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 95);
             enc.encode_image(&rgb)
-                .map_err(|e| format!("Falha ao salvar JPEG: {e}"))?;
+                .map_err(|e| format!("Falha ao codificar JPEG: {e}"))?;
         }
         "bmp" => {
-            img.save_with_format(&path, ImageFormat::Bmp)
-                .map_err(|e| format!("Falha ao salvar BMP: {e}"))?;
+            let mut cur = Cursor::new(&mut bytes);
+            img.write_to(&mut cur, ImageFormat::Bmp)
+                .map_err(|e| format!("Falha ao codificar BMP: {e}"))?;
         }
         "webp" => {
-            img.save_with_format(&path, ImageFormat::WebP)
-                .map_err(|e| format!("Falha ao salvar WebP: {e}"))?;
+            let mut cur = Cursor::new(&mut bytes);
+            img.write_to(&mut cur, ImageFormat::WebP)
+                .map_err(|e| format!("Falha ao codificar WebP: {e}"))?;
         }
         _ => {
-            img.save_with_format(&path, ImageFormat::Png)
-                .map_err(|e| format!("Falha ao salvar PNG: {e}"))?;
+            let mut cur = Cursor::new(&mut bytes);
+            img.write_to(&mut cur, ImageFormat::Png)
+                .map_err(|e| format!("Falha ao codificar PNG: {e}"))?;
         }
     }
 
-    Ok(Some(path))
+    match std::fs::write(&path, &bytes) {
+        Ok(()) => Ok(SaveDialogResult::Saved(path)),
+        Err(io_err) => {
+            let outcome = show_save_error_dialog(owner, &path, &io_err);
+            Ok(SaveDialogResult::Failed {
+                toast_message: outcome.toast_message,
+                opened_defender_settings: outcome.opened_defender_settings,
+            })
+        }
+    }
 }
 
 /// Opens the native Windows 10/11 Share Sheet (`DataTransferManager`) for the captured PNG.

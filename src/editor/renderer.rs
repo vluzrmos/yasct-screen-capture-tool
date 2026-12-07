@@ -952,7 +952,8 @@ impl<'a> EditorRenderer<'a> {
     }
 
     unsafe fn draw_toast(&self, rt: &ID2D1RenderTarget, monitor: RectF, text: &str) {
-        let w = (text.chars().count() as f32 * 8.0 + 36.0).clamp(160.0, 420.0);
+        let max_w = (monitor.width() - 40.0).clamp(160.0, 620.0);
+        let w = (text.chars().count() as f32 * 8.0 + 36.0).clamp(160.0, max_w);
         let h = 34.0;
         let left = monitor.left + (monitor.width() - w) * 0.5;
         let top = monitor.top + 20.0;
