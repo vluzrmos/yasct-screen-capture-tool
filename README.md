@@ -110,20 +110,38 @@ A cada release publicada (tag `v*`), o GitHub Actions gera automaticamente:
 
 ---
 
-## Problemas Conhecidos
+## ⚠️ Problemas Conhecidos
 
-### Erro ao salvar em pastas do OneDrive, Documentos, Imagens ou Área de Trabalho (`"O sistema não pode encontrar o arquivo especificado"`)
+### Erro ao salvar em Documentos / Imagens / Área de Trabalho (Acesso Controlado a Pastas)
 
-- **Causa:** Quando o recurso **Acesso Controlado a Pastas** (*Controlled Folder Access* / proteção contra ransomware) do **Windows Defender** está ativado, o Windows bloqueia qualquer executável que não esteja na lista de permissões ao tentar gravar nessas pastas protegidas (incluindo pastas sincronizadas do OneDrive mapeadas para `Documentos`, `Imagens` ou `Área de Trabalho`). O driver do Defender devolve `os error 2` (`ERROR_FILE_NOT_FOUND`), exibido como *"O sistema não pode encontrar o arquivo especificado"*.
-- **Como resolver (pela interface do Windows):**
-  1. Ao tentar salvar e ver o aviso do YASCT, clique em **Sim** para abrir diretamente a página de proteção contra ransomware — ou abra manualmente **Segurança do Windows** → **Proteção contra vírus e ameaças** → **Gerenciar proteção contra ransomware**.
-  2. Clique em **Permitir um app por meio de Acesso a pastas controladas** → **+ Adicionar um aplicativo permitido**.
-  3. Selecione **Aplicativos bloqueados recentemente** (o `yasct.exe` aparecerá listado) ou informe manualmente o caminho do executável (por padrão, `%LOCALAPPDATA%\Programs\YASCT\yasct.exe`).
-- **Como resolver via PowerShell (como Administrador):**
-  ```powershell
-  Add-MpPreference -ControlledFolderAccessAllowedApplications "$env:LOCALAPPDATA\Programs\YASCT\yasct.exe"
-  ```
-  *(Se estiver usando o executável portátil `yasct-portable-x64.exe`, substitua pelo caminho completo de onde você o salvou.)*
+Se o **Acesso Controlado a Pastas** (proteção contra ransomware do Windows Defender) estiver ativo, o Windows bloqueia o YASCT de gravar nas pastas protegidas, inclusive quando estão no OneDrive. Nesse caso aparece um erro enganoso, como *"Arquivo não encontrado"* ou *"O sistema não pode encontrar o arquivo especificado"* (`os error 2`).
+
+Para confirmar, veja o Visualizador de Eventos em `Microsoft-Windows-Windows Defender/Operational`, Event ID `1123`.
+
+Para resolver, escolha uma das opções:
+
+1. **Pela interface:** Segurança do Windows → Proteção contra vírus e ameaças → Gerenciar proteção contra ransomware → **Permitir um app por meio de Acesso a pastas controladas** → **Adicionar um aplicativo permitido** → *Aplicativos bloqueados recentemente*.
+
+   > Ao ver o aviso de bloqueio do YASCT, clicar em **Sim** abre diretamente a página de proteção contra ransomware.
+
+2. **Pelo PowerShell (como Administrador):**
+
+   ```powershell
+   Add-MpPreference -ControlledFolderAccessAllowedApplications "$env:LOCALAPPDATA\Programs\YASCT\yasct.exe"
+   ```
+
+   Para desfazer:
+
+   ```powershell
+   Remove-MpPreference -ControlledFolderAccessAllowedApplications "$env:LOCALAPPDATA\Programs\YASCT\yasct.exe"
+   ```
+
+3. **Ou** salve em uma pasta não protegida (por exemplo, `Downloads` ou outra unidade).
+
+> [!NOTE]
+> O caminho acima é o local padrão do instalador (`%LOCALAPPDATA%\Programs\YASCT\yasct.exe`, instalação por usuário). A permissão vale para o **caminho exato** do executável: o executável portátil (`yasct-portable-x64.exe`, na pasta onde você o salvou), o build de desenvolvimento (`target\release\yasct.exe`) e instalações em outra pasta precisam ser liberados separadamente, informando o caminho completo de cada um.
+>
+> O YASCT **não** se adiciona sozinho à lista de permitidos (nem pelo instalador): isso exigiria privilégios de administrador. A liberação é sempre uma decisão manual do usuário.
 
 ---
 
