@@ -79,7 +79,7 @@ Escrita em Rust nativo com **Win32 + Direct2D + DirectWrite + WIC + WinRT** (~81
   - **Preservação de estrutura e colunas:** reconstrói automaticamente o alinhamento horizontal de tabelas, colunas e indentação a partir das coordenadas (`BoundingRect`) de cada palavra retornada pelo motor, exibido em fonte monoespaçada (`Consolas`) com rolagem horizontal.
 - **Atualizações pelo GitHub Releases (opcional):**
   - Desativada por padrão (mantém o app **100% offline** até você optar por verificar).
-  - Suporte a verificação manual ou automática em segundo plano (`ETag`), bolinha laranja no ícone da bandeja e validação de integridade **`SHA-256`** contra `SHA256SUMS.txt`.
+  - Suporte a verificação manual ou automática a cada 12 horas via redirecionamento `releases/latest` (sem consumir cota da API do GitHub, com persistência de horário/ETag e backoff automático em caso de rate-limit), bolinha laranja no ícone da bandeja e validação de integridade **`SHA-256`** contra `SHA256SUMS.txt`.
 
 ---
 
@@ -144,7 +144,7 @@ target\release\yasct.exe
 
 ## Testes
 
-O projeto possui **26 testes automatizados** cobrindo transformações de zoom/pan, camada vetorial (hit-test, mover, redimensionar marcações e a própria área de captura com e sem `Shift`, remover individualmente, limpar tudo, desfazer/refazer), layout inteligente sem sobreposição das barras, filtro e scrollbar do dropdown de fontes, renderização offscreen `1:1` bit-a-bit exata (Estrela, Coração, Seta e Texto), decodificação de QR Code, OCR offline ponta a ponta com reconstrução de tabelas/colunas (`Windows.Media.Ocr`), validação de atalhos globais, diagnóstico de bloqueio por Acesso Controlado a Pastas ao salvar e atualizador (`semver` / `SHA-256`):
+O projeto possui **29 testes automatizados** cobrindo transformações de zoom/pan, camada vetorial (hit-test, mover, redimensionar marcações e a própria área de captura com e sem `Shift`, remover individualmente, limpar tudo, desfazer/refazer), layout inteligente sem sobreposição das barras, filtro e scrollbar do dropdown de fontes, renderização offscreen `1:1` bit-a-bit exata (Estrela, Coração, Seta e Texto), decodificação de QR Code, OCR offline ponta a ponta com reconstrução de tabelas/colunas (`Windows.Media.Ocr`), validação de atalhos globais, diagnóstico de bloqueio por Acesso Controlado a Pastas ao salvar e atualizador (`semver`, redirect `releases/latest`, agendamento/backoff e `SHA-256`):
 
 ```powershell
 cargo test

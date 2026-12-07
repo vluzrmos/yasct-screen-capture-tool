@@ -711,7 +711,7 @@ fn run_dialog(
             let hwnd_raw = hwnd as isize;
             let slot = Arc::clone(&pending_check);
             std::thread::spawn(move || {
-                let outcome = updater::check_for_update(None);
+                let outcome = updater::check_for_update(true);
                 if let Ok(mut guard) = slot.lock() {
                     *guard = Some(outcome);
                 }
@@ -1125,7 +1125,7 @@ unsafe extern "system" fn dialog_wnd_proc(
                 let outcome = state.pending_check.lock().ok().and_then(|mut g| g.take());
                 if let Some(outcome) = outcome {
                     match outcome {
-                        CheckOutcome::UpdateAvailable { info, .. } => {
+                        CheckOutcome::UpdateAvailable { info } => {
                             state.kind = DialogKind::Update;
                             state.heading = format!("Atualização v{} disponível", info.version);
                             state.subtitle =
@@ -1137,7 +1137,7 @@ unsafe extern "system" fn dialog_wnd_proc(
                             state.found_update = Some(info);
                             state.rebuild_buttons(Some("Baixar e instalar atualização"), true);
                         }
-                        CheckOutcome::UpToDate { .. } | CheckOutcome::NotModified => {
+                        CheckOutcome::UpToDate | CheckOutcome::NotModified => {
                             state.kind = DialogKind::UpToDate;
                             state.heading = "Você já está na versão mais recente".to_string();
                             state.subtitle =
@@ -1148,10 +1148,11 @@ unsafe extern "system" fn dialog_wnd_proc(
                                 "Portátil"
                             };
                             let body = format!(
-                                "Status: Aplicativo atualizado!\nVersão instalada: v{CURRENT_VERSION}\nModo: {mode}\nBuild: {} ({}, {})\nRepositório: https://github.com/vluzrmos/windows-qr-reader",
+                                "Status: Aplicativo atualizado!\nVersão instalada: v{CURRENT_VERSION}\nModo: {mode}\nBuild: {} ({}, {})\nRepositório: {}",
                                 env!("BUILD_GIT_HASH"),
                                 env!("BUILD_PROFILE"),
                                 env!("BUILD_TARGET"),
+                                updater::REPO_URL,
                             );
                             state.default_copy_text = body.clone();
                             state.set_edit_text(&body);
