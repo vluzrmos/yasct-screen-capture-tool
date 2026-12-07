@@ -91,8 +91,9 @@ pub fn modern_save_file_dialog(
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use windows::Win32::UI::Shell::{
-        FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_OVERWRITEPROMPT,
-        FOS_PATHMUSTEXIST, FileSaveDialog, IFileSaveDialog, SIGDN_FILESYSPATH,
+        FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_NOTESTFILECREATE,
+        FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FileSaveDialog, IFileSaveDialog,
+        SIGDN_FILESYSPATH,
     };
     use windows::core::{HSTRING, PCWSTR};
 
@@ -101,7 +102,13 @@ pub fn modern_save_file_dialog(
             CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
 
         if let Ok(mut opts) = dialog.GetOptions() {
-            opts |= FOS_OVERWRITEPROMPT | FOS_NOCHANGEDIR | FOS_FORCEFILESYSTEM;
+            // FOS_NOTESTFILECREATE: por padrão o diálogo cria um arquivo de teste no
+            // destino antes de confirmar; em pastas na nuvem (OneDrive Files On-Demand)
+            // isso falha com "Arquivo não encontrado. Verifique o nome do arquivo...".
+            opts |= FOS_OVERWRITEPROMPT
+                | FOS_NOCHANGEDIR
+                | FOS_FORCEFILESYSTEM
+                | FOS_NOTESTFILECREATE;
             opts.0 &= !(FOS_FILEMUSTEXIST.0 | FOS_PATHMUSTEXIST.0);
             let _ = dialog.SetOptions(opts);
         }
