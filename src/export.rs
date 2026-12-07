@@ -11,18 +11,14 @@ use windows::Storage::Streams::RandomAccessStreamReference;
 use windows::Win32::Foundation::HWND as WinHwnd;
 use windows::Win32::UI::Shell::IDataTransferManagerInterop;
 use windows::core::{HSTRING, Interface, factory};
-use windows_sys::Win32::Foundation::{HWND, MAX_PATH};
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows_sys::Win32::UI::Controls::Dialogs::{
-    GetSaveFileNameW, OFN_EXPLORER, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
-    OPENFILENAMEW,
-};
 
-use crate::win_util::to_wide;
+use crate::win_util::{modern_save_file_dialog, to_wide};
 
 const CF_DIB: u32 = 8;
 
@@ -131,54 +127,34 @@ pub fn copy_image_to_clipboard(bgra: &[u8], width: u32, height: u32) -> Result<(
     Ok(())
 }
 
-/// Opens the native Windows Save As dialog and saves the image in PNG/JPEG/BMP/WebP.
+/// Opens the modern Windows `IFileSaveDialog` (OneDrive/cloud-safe) and saves the image in PNG/JPEG/BMP/WebP.
 pub fn save_image_with_dialog(
     owner: HWND,
     bgra: &[u8],
     width: u32,
     height: u32,
 ) -> Result<Option<PathBuf>, String> {
-    let filter: Vec<u16> = concat!(
-        "PNG (*.png)\0*.png\0",
-        "JPEG (*.jpg;*.jpeg)\0*.jpg;*.jpeg\0",
-        "BMP (*.bmp)\0*.bmp\0",
-        "WebP (*.webp)\0*.webp\0",
-        "Todos os arquivos (*.*)\0*.*\0\0"
-    )
-    .encode_utf16()
-    .collect();
-
-    let title = to_wide("YASCT — Salvar captura como");
-    let def_ext = to_wide("png");
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let default_name = format!("YASCT_{ts}.png");
 
-    let mut file_buf = vec![0u16; MAX_PATH as usize * 4];
-    let default_w = to_wide(&default_name);
-    let copy_len = default_w.len().min(file_buf.len());
-    file_buf[..copy_len].copy_from_slice(&default_w[..copy_len]);
-
-    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
-    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
-    ofn.hwndOwner = owner;
-    ofn.lpstrFilter = filter.as_ptr();
-    ofn.nFilterIndex = 1;
-    ofn.lpstrFile = file_buf.as_mut_ptr();
-    ofn.nMaxFile = file_buf.len() as u32;
-    ofn.lpstrTitle = title.as_ptr();
-    ofn.lpstrDefExt = def_ext.as_ptr();
-    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_EXPLORER | OFN_NOCHANGEDIR;
-
-    let ok = unsafe { GetSaveFileNameW(&mut ofn) };
-    if ok == 0 {
+    let Some(path) = modern_save_file_dialog(
+        owner,
+        "YASCT — Salvar captura como",
+        &default_name,
+        "png",
+        &[
+            ("PNG (*.png)", "*.png"),
+            ("JPEG (*.jpg;*.jpeg)", "*.jpg;*.jpeg"),
+            ("BMP (*.bmp)", "*.bmp"),
+            ("WebP (*.webp)", "*.webp"),
+            ("Todos os arquivos (*.*)", "*.*"),
+        ],
+    ) else {
         return Ok(None);
-    }
-
-    let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
-    let path = PathBuf::from(String::from_utf16_lossy(&file_buf[..len]));
+    };
 
     let ext = path
         .extension()
