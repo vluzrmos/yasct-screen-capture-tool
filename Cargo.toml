@@ -1,6 +1,6 @@
 [package]
 name = "yasct"
-version = "0.1.7"
+version = "0.2.0"
 edition = "2024"
 description = "YASCT — Yet Another Screen Capture Tool in Rust"
 
@@ -41,11 +41,14 @@ windows = { version = "0.58", features = [
     "Media_Ocr",
     "Storage",
     "Storage_Streams",
+    "UI",
+    "UI_ViewManagement",
     "Win32_Foundation",
     "Win32_Graphics_Direct2D",
     "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
     "Win32_System_Com",
     "Win32_System_WinRT",

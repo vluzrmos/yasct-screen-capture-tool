@@ -18,16 +18,15 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HICON, HWND_NOTOPMOST,
+    GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HWND_NOTOPMOST,
     HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
-    IDC_SIZENWSE, IDC_SIZEWE, IMAGE_ICON, KillTimer, LR_DEFAULTCOLOR, LoadCursorW, LoadImageW, MSG,
-    PM_NOREMOVE, PeekMessageW, RegisterClassExW, SIZE_RESTORED, SW_HIDE, SW_SHOW,
-    SW_SHOWMINNOACTIVE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-    SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    TranslateMessage, WM_CHAR, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_MINIMIZEBOX, WS_POPUP,
+    IDC_SIZENWSE, IDC_SIZEWE, KillTimer, LoadCursorW, MSG, PM_NOREMOVE, PeekMessageW,
+    RegisterClassExW, SIZE_RESTORED, SW_HIDE, SW_SHOW, SW_SHOWMINNOACTIVE, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetCursor, SetForegroundWindow,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WM_CHAR,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_TIMER,
+    WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_POPUP,
 };
 
 use crate::capture::{CaptureMode, CapturedScreen};
@@ -39,7 +38,7 @@ use crate::export::{
 use crate::ocr;
 use crate::qr;
 use crate::tray::show_balloon;
-use crate::win_util::{pick_color_dialog, to_wide};
+use crate::win_util::{pick_color_dialog, to_wide, window_class_icons};
 
 use layout::{
     ActionButtonId, EditorLayout, FontDropdownLayout, ShapeFillFlags, StyleButtonId, ToolButtonId,
@@ -64,14 +63,7 @@ unsafe fn create_hud_window() -> HWND {
         let hinstance = GetModuleHandleW(null());
         let class_name = to_wide(EDITOR_CLASS_NAME);
         REGISTER_EDITOR_CLASS.call_once(|| {
-            let app_icon = LoadImageW(
-                hinstance,
-                std::ptr::dangling::<u16>(),
-                IMAGE_ICON,
-                32,
-                32,
-                LR_DEFAULTCOLOR,
-            ) as HICON;
+            let (icon, icon_small) = window_class_icons();
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 style: CS_HREDRAW | CS_VREDRAW,
@@ -79,12 +71,12 @@ unsafe fn create_hud_window() -> HWND {
                 cbClsExtra: 0,
                 cbWndExtra: 0,
                 hInstance: hinstance,
-                hIcon: app_icon,
+                hIcon: icon,
                 hCursor: LoadCursorW(null_mut(), IDC_CROSS),
                 hbrBackground: null_mut(),
                 lpszMenuName: null(),
                 lpszClassName: class_name.as_ptr(),
-                hIconSm: app_icon,
+                hIconSm: icon_small,
             };
             RegisterClassExW(&wc);
         });

@@ -8,14 +8,16 @@ use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateCompatibleDC, CreateDIBSection,
     DIB_RGB_COLORS, DeleteDC, DeleteObject, SelectObject,
 };
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::UI::Controls::Dialogs::{
     CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, DI_NORMAL, DrawIconEx, HICON, ICONINFO, IDYES, MB_ICONERROR,
-    MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_YESNO, MessageBoxW, SW_SHOWNORMAL,
+    CreateIconIndirect, DI_NORMAL, DrawIconEx, GetSystemMetrics, HICON, ICONINFO, IDYES,
+    IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND,
+    MB_YESNO, MessageBoxW, SM_CXICON, SM_CXSMICON, SW_SHOWNORMAL,
 };
 
 use crate::registry::{RegKey, Root};
@@ -155,7 +157,6 @@ pub fn is_likely_controlled_folder_access_error(path: &Path, err: &std::io::Erro
 }
 
 pub struct SaveErrorOutcome {
-    pub is_cfa_block: bool,
     pub opened_defender_settings: bool,
     pub toast_message: String,
 }
@@ -224,7 +225,6 @@ pub fn show_save_error_dialog(owner: HWND, path: &Path, err: &std::io::Error) ->
     };
 
     SaveErrorOutcome {
-        is_cfa_block: is_cfa,
         opened_defender_settings,
         toast_message,
     }
@@ -252,6 +252,40 @@ pub fn pick_color_dialog(owner: HWND, initial: (u8, u8, u8)) -> Option<(u8, u8, 
     } else {
         None
     }
+}
+
+/// `MAKEINTRESOURCE(1)`: must match the id given to `set_icon_with_id` in `build.rs`.
+///
+/// This is an integer id disguised as a pointer, NOT a dangling pointer: replacing it with
+/// `ptr::dangling()` (which is 2 for `u16`) makes Windows look for an icon that does not exist.
+const APP_ICON_RESOURCE: *const u16 = std::ptr::without_provenance(1);
+
+/// Loads the icon embedded in the executable, or null if it is missing.
+pub fn load_app_icon(width: i32, height: i32) -> HICON {
+    unsafe {
+        LoadImageW(
+            GetModuleHandleW(null()),
+            APP_ICON_RESOURCE,
+            IMAGE_ICON,
+            width,
+            height,
+            LR_DEFAULTCOLOR,
+        ) as HICON
+    }
+}
+
+/// Icons for a window class, as `(hIcon, hIconSm)`.
+///
+/// They belong to the class for the whole process lifetime, so they must not be destroyed when a
+/// window closes: the next window of the same class would show a generic icon.
+pub fn window_class_icons() -> (HICON, HICON) {
+    let (big, small) = unsafe {
+        (
+            GetSystemMetrics(SM_CXICON).max(32),
+            GetSystemMetrics(SM_CXSMICON).max(16),
+        )
+    };
+    (load_app_icon(big, big), load_app_icon(small, small))
 }
 
 /// Fallback 32x32 viewfinder icon generated in memory if the embedded resource isn't found.
@@ -425,6 +459,15 @@ fn format_file_timestamp(t: &SYSTEMTIME) -> String {
 mod tests {
     use super::*;
     use std::io::{Error, ErrorKind};
+    use windows_sys::Win32::UI::WindowsAndMessaging::DestroyIcon;
+
+    #[test]
+    fn loads_embedded_app_icon_instead_of_fallback() {
+        assert_eq!(APP_ICON_RESOURCE.addr(), 1);
+        let icon = load_app_icon(32, 32);
+        assert!(!icon.is_null(), "embedded icon not found");
+        unsafe { DestroyIcon(icon) };
+    }
 
     #[test]
     fn formats_file_timestamp_with_zero_padding() {

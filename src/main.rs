@@ -5,6 +5,7 @@ mod clipboard;
 mod dialog;
 mod editor;
 mod export;
+mod fluent;
 mod hotkeys;
 mod ocr;
 mod qr;

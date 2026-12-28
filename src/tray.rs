@@ -11,22 +11,25 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, HICON,
-    IDI_APPLICATION, IMAGE_ICON, KillTimer, LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MF_CHECKED,
-    MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, PostMessageW, PostQuitMessage,
-    RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow,
-    SetTimer, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
-    WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER,
-    WNDCLASSEXW, WS_OVERLAPPED,
+    IDI_APPLICATION, KillTimer, LoadIconW, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING,
+    MF_UNCHECKED, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
+    SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, SetTimer, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY,
+    WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_OVERLAPPED,
 };
 
 use crate::capture::{self, CaptureMode};
-use crate::dialog::{DialogKind, DialogResult, show_manual_update_dialog, show_modern_dialog};
+use crate::dialog::{
+    DialogResult, install_mode_label, show_about_dialog, show_manual_update_dialog,
+};
 use crate::editor;
 use crate::export;
 use crate::hotkeys::{self, HOTKEY_ID_AREA, HOTKEY_ID_FULL, HotkeyConfig, HotkeySpec};
 use crate::ocr;
 use crate::updater::{self, CURRENT_VERSION, CheckOutcome, REPO_URL, UpdateInfo};
-use crate::win_util::{create_badged_tray_icon, create_fallback_icon, open_url, to_wide};
+use crate::win_util::{
+    create_badged_tray_icon, create_fallback_icon, load_app_icon, open_url, to_wide,
+};
 
 pub const TRAY_CLASS_NAME: &str = "YasctTrayWindowClass";
 pub const WM_TRIGGER_CAPTURE: u32 = WM_APP + 2;
@@ -80,14 +83,7 @@ pub fn run_tray_app() {
 
         let cx = GetSystemMetrics(SM_CXSMICON).max(16);
         let cy = GetSystemMetrics(SM_CYSMICON).max(16);
-        let mut hicon = LoadImageW(
-            hinstance,
-            std::ptr::dangling::<u16>(),
-            IMAGE_ICON,
-            cx,
-            cy,
-            LR_DEFAULTCOLOR,
-        ) as HICON;
+        let mut hicon = load_app_icon(cx, cy);
         if hicon.is_null() {
             hicon = create_fallback_icon();
         }
@@ -534,15 +530,11 @@ fn handle_about_dialog() {
         return;
     }
 
-    let mode = if updater::is_installed_mode() {
-        "Instalado"
+    let mode = install_mode_label();
+    let auto_update = if AUTO_UPDATE_ENABLED.load(Ordering::SeqCst) {
+        "A cada 12 horas"
     } else {
-        "Portátil"
-    };
-    let auto_status = if AUTO_UPDATE_ENABLED.load(Ordering::SeqCst) {
-        "Ativada (a cada 12 horas)"
-    } else {
-        "Desativada (100% offline)"
+        "Desativada"
     };
     let ocr_langs: Vec<&str> = ocr::available_languages()
         .iter()
@@ -551,24 +543,26 @@ fn handle_about_dialog() {
     let ocr_status = if ocr_langs.is_empty() {
         "Indisponível neste Windows".to_string()
     } else {
-        format!("Ativo ({})", ocr_langs.join(", "))
+        ocr_langs.join(", ")
     };
 
-    let body = format!(
-        "Nome: YASCT — Yet Another Screen Capture Tool (Rust)\nMantenedor: Vagner Luz do Carmo (@vluzrmos)\nGitHub: {REPO_URL}\nVersão: v{CURRENT_VERSION}\nBuild: {} ({}, {})\nModo: {mode}\nOCR Nativo (Windows.Media.Ocr): {ocr_status}\nAtualização automática: {auto_status}",
+    let details = format!(
+        "Nome: YASCT — Yet Another Screen Capture Tool (Rust)\nMantenedor: Vagner Luz do Carmo (@vluzrmos)\nGitHub: {REPO_URL}\nVersão: v{CURRENT_VERSION}\nBuild: {} ({}, {})\nModo: {mode}\nOCR Nativo (Windows.Media.Ocr): {ocr_status}\nAtualização automática: {auto_update}",
         env!("BUILD_GIT_HASH"),
         env!("BUILD_PROFILE"),
         env!("BUILD_TARGET"),
     );
+    let rows = vec![
+        (
+            "Versão",
+            format!("{CURRENT_VERSION} · {}", mode.to_lowercase()),
+        ),
+        ("OCR", ocr_status),
+        ("Atualização automática", auto_update.to_string()),
+        ("Mantenedor", "Vagner Luz do Carmo".to_string()),
+    ];
 
-    let res = show_modern_dialog(
-        DialogKind::About,
-        "Sobre — YASCT",
-        "YASCT — Yet Another Screen Capture Tool",
-        &body,
-        Some(&body),
-        Some("Abrir repositório no GitHub"),
-    );
+    let res = show_about_dialog(rows, &details);
 
     if res == DialogResult::PrimaryAction {
         open_url(REPO_URL);

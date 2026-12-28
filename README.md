@@ -19,11 +19,12 @@ Escrita em Rust nativo com **Win32 + Direct2D + DirectWrite + WIC + WinRT** (~90
 ## Recursos
 
 - **Sempre na bandeja do sistema (System Tray):** abre silenciosamente ao lado do relógio, sem janela de console, com `PerMonitorV2` DPI awareness e proteção de instância única.
+- **Visual nativo do Windows 11 (Fluent):** janelas com fundo Mica que seguem o tema claro ou escuro e a cor de destaque do sistema. Onde o Mica não existe (Windows 10), o fundo é uma cor lisa.
 - **Ativação instantânea no ícone da bandeja (sem delay de duplo clique):**
   - **Clique esquerdo (1 clique):** inicia imediatamente a captura configurada como principal (**Seleção de Área** por padrão; configurável para **Tela Inteira** pelo menu).
   - **Clique direito:** menu com **Selecionar Área**, **Capturar Tela Inteira**, **Clique principal** (*Selecionar Área* / *Tela Inteira*), **Atalhos...**, **Iniciar com o Windows** (marcado por padrão), **Atualizações**, **Sobre o YASCT** e **Fechar App**.
 - **Atalhos globais configuráveis (`Atalhos...`):**
-  - Nenhum atalho vem pré-cadastrado; configure livremente atalhos globais para **Captura de área de seleção** e **Captura de tela inteira**.
+  - Nenhum atalho vem pré-cadastrado; configure livremente atalhos globais para **Capturar área** e **Tela inteira**.
   - Proteção dupla contra conflitos: bloqueia atalhos padrão do Windows/sistema e testa em tempo real via `RegisterHotKey`, impedindo sobrescrever qualquer atalho já em uso pelo Windows ou por outro aplicativo.
 - **Camada vetorial de anotações (qualidade SVG sem perda ao redimensionar):**
   - **Selecionar / Mover / Redimensionar (`↖`):** clique em qualquer marcação sobre a imagem para selecionar, arraste para reposicionar, redimensione pelos **8 handles (pontos)** — segure **`Shift`** para manter a proporção — ou remova individualmente clicando no **botão `×` vermelho** no canto da marcação (ou pressionando **`Delete`**).
@@ -66,13 +67,13 @@ Escrita em Rust nativo com **Win32 + Direct2D + DirectWrite + WIC + WinRT** (~90
 
 <div align="center">
 
-![Leitor de QR Code e OCR offline no diálogo moderno Dark/Fluent](assets/demo-qr-ocr.gif)
+![QR Code de Wi-Fi e tabela lidos offline, com cópia e troca de idioma do OCR](assets/demo-qr-ocr.gif)
 
 </div>
 
 - **Ler QR Code (`rqrr`):**
   - Decodificação robusta com fallback invertido (QR Code claro em telas em modo escuro) e upscale 2× automático para códigos pequenos.
-  - Ações inteligentes no diálogo Windows 11 Dark: **Links** (abrir no navegador), **Wi-Fi** (exibe SSID/senha e adiciona a rede direto ao Windows via `netsh wlan add profile`), **PIX / Texto / vCard** com cópia inteligente e *Salvar como*.
+  - Ações inteligentes no diálogo: **Links** (abrir no navegador), **Wi-Fi** (exibe SSID/senha e adiciona a rede direto ao Windows via `netsh wlan add profile`), **PIX / Texto / vCard** com cópia inteligente e *Salvar como*.
 - **Detectar Texto / OCR Offline (`Windows.Media.Ocr`):**
   - Usa o motor nativo do Windows 10/11 — **0 MB extras** no executável, **100% offline** e rápido (<150 ms).
   - O botão de OCR é exibido e habilitado **automaticamente apenas quando o `Windows.Media.Ocr` está disponível** no sistema.
@@ -98,7 +99,7 @@ Escrita em Rust nativo com **Win32 + Direct2D + DirectWrite + WIC + WinRT** (~90
 | `Ctrl+Z` / `Ctrl+Y` | Desfazer / Refazer |
 | `Ctrl+C` | Copiar imagem final (`1:1`) |
 | `Ctrl+S` | Salvar imagem como arquivo |
-| `ESC` | Cancelar / fechar editor |
+| `ESC` | Cancelar / fechar editor ou janela |
 
 ---
 
@@ -163,7 +164,7 @@ target\release\yasct.exe
 
 ## Testes
 
-O projeto possui **47 testes automatizados** cobrindo transformações de zoom/pan, camada vetorial (hit-test, mover, redimensionar marcações e a própria área de captura com e sem `Shift`, remover individualmente, limpar tudo, desfazer/refazer), layout inteligente sem sobreposição das barras, filtro e scrollbar do dropdown de fontes, renderização offscreen `1:1` bit-a-bit exata (Estrela, Coração, Seta e Texto), decodificação de QR Code, OCR offline ponta a ponta com reconstrução de tabelas/colunas (`Windows.Media.Ocr`), validação de atalhos globais, diagnóstico de bloqueio por Acesso Controlado a Pastas ao salvar e atualizador (`semver`, redirect `releases/latest`, agendamento/backoff e `SHA-256`):
+O projeto possui **53 testes automatizados** cobrindo transformações de zoom/pan, camada vetorial (hit-test, mover, redimensionar marcações e a própria área de captura com e sem `Shift`, remover individualmente, limpar tudo, desfazer/refazer), layout inteligente sem sobreposição das barras, filtro e scrollbar do dropdown de fontes, renderização offscreen `1:1` bit-a-bit exata (Estrela, Coração, Seta e Texto), decodificação de QR Code, OCR offline ponta a ponta com reconstrução de tabelas/colunas (`Windows.Media.Ocr`), validação de atalhos globais, contraste e cores do tema das janelas, diagnóstico de bloqueio por Acesso Controlado a Pastas ao salvar e atualizador (`semver`, redirect `releases/latest`, agendamento/backoff e `SHA-256`):
 
 ```powershell
 cargo test
@@ -180,6 +181,8 @@ Os dois comandos também rodam no GitHub Actions a cada push na `main` e em cada
 │   └── release.yml          # Build automático do portátil, instalador e GitHub Release
 ├── installer/
 │   └── setup.iss            # Script Inno Setup do instalador Windows
+├── winget/
+│   └── manifests/           # Manifestos do winget (publicação automática ainda desativada)
 ├── assets/
 │   ├── app.ico              # Ícone multi-resolução embutido no .exe
 │   ├── icon.png             # Ícone 256×256 para documentação
@@ -200,12 +203,14 @@ Os dois comandos também rodam no GitHub Actions a cada push na `main` e em cada
 │   ├── clipboard.rs         # Área de transferência (copiar/colar com nova tentativa se ocupada)
 │   ├── registry.rs          # Leitura e escrita de configurações no Registro do Windows
 │   ├── export.rs            # Copiar (CF_DIB + PNG), Salvar como e Share Sheet nativo WinRT
+│   ├── fluent.rs            # Visual Windows 11 dos diálogos (Mica, tema, cor de destaque, Direct2D)
 │   ├── hotkeys.rs           # Atalhos globais (validação de conflitos Windows/apps + diálogo)
 │   ├── qr.rs                # Decodificação de QR Code (rqrr), parser Link/Wi-Fi/Texto
 │   ├── ocr.rs               # OCR offline nativo via Windows.Media.Ocr (pt-BR / en-US)
-│   ├── dialog.rs            # Janela moderna Windows 11 Dark/Fluent com tooltips
+│   ├── dialog.rs            # Janelas Sobre, Atualizações, QR Code, OCR e avisos
 │   ├── updater.rs           # Verificador/instalador via GitHub Releases + WinHTTP + SHA-256
 │   └── win_util.rs          # Utilitários Win32 (ChooseColorW, diálogos, ícones)
+├── LICENSE                  # Licença MIT
 ├── app.manifest             # Manifesto Common-Controls v6 + PerMonitorV2
 ├── build.rs                 # Incorporação do ícone, manifesto e metadados de build
 ├── Cargo.lock               # Versões exatas das dependências (builds reproduzíveis)

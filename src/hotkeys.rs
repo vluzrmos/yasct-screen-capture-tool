@@ -1,21 +1,7 @@
-use std::ffi::c_void;
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 use std::sync::Once;
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::{
-    DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
-};
-use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DT_CENTER, DT_LEFT, DT_NOPREFIX,
-    DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FillRect, GetMonitorInfoW,
-    HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromPoint, PAINTSTRUCT, PS_SOLID, RoundRect, SelectObject, SetBkMode, SetTextColor,
-    TRANSPARENT,
-};
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyNameTextW, GetKeyState, GetKeyboardLayout, HKL, MAPVK_VK_TO_VSC_EX, MOD_ALT, MOD_CONTROL,
     MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, MapVirtualKeyExW, RegisterHotKey, ToUnicodeEx,
@@ -24,16 +10,20 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_SPACE, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GWLP_USERDATA, GetClientRect, GetCursorPos, GetMessageW, GetWindowLongPtrW, IDC_ARROW,
-    IDC_HAND, LoadCursorW, MSG, PM_NOREMOVE, PeekMessageW, RegisterClassExW, SW_SHOW, SetCursor,
-    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage, WM_CLOSE, WM_ERASEBKGND,
-    WM_INPUTLANGCHANGE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR,
-    WM_SYSKEYDOWN, WNDCLASSEXW, WS_CAPTION, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU,
+    DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW,
+    MSG, PM_NOREMOVE, PeekMessageW, SW_SHOW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow,
+    TranslateMessage, WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_INPUTLANGCHANGE, WM_KEYDOWN,
+    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETTINGCHANGE,
+    WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
+use crate::dialog::{DialogKind, show_modern_dialog};
+use crate::editor::model::RectF;
+use crate::fluent::{
+    self, Align, BODY, BUTTON_HEIGHT, Button, ButtonStyle, Buttons, CAPTION, PAD, Painter, Surface,
+    TITLE, WM_MOUSELEAVE, glyph, rect,
+};
 use crate::registry::APP_KEY;
-use crate::win_util::to_wide;
 
 pub const HOTKEY_ID_AREA: i32 = 101;
 pub const HOTKEY_ID_FULL: i32 = 102;
@@ -45,19 +35,17 @@ const REG_VAL_FULL: &str = "HotkeyFull";
 static REGISTER_HOTKEYS_CLASS: Once = Once::new();
 const HOTKEYS_CLASS_NAME: &str = "YasctHotkeysDialogClass";
 
-// Palette matching dialog.rs (COLORREF = 0x00BBGGRR)
-const COL_BG: u32 = 0x002A_170F;
-const COL_SURFACE: u32 = 0x003B_291E;
-const COL_BORDER: u32 = 0x0055_3333;
-const COL_TEXT: u32 = 0x00FC_FAF8;
-const COL_MUTED: u32 = 0x00B8_A394;
-const COL_PRIMARY: u32 = 0x00E9_A50E;
-const COL_PRIMARY_HOVER: u32 = 0x00F8_BD38;
-const COL_SECONDARY: u32 = 0x0055_3333;
-const COL_SECONDARY_HOVER: u32 = 0x0069_5547;
-const COL_SUCCESS: u32 = 0x0081_B910;
-const COL_WARN: u32 = 0x000B_9EF5;
-const COL_DANGER: u32 = 0x0044_44EF;
+// Layout metrics in DIPs
+const WIDTH: f32 = 470.0;
+const TOP: f32 = 10.0;
+const HEADING_HEIGHT: f32 = 28.0;
+const SUBTITLE_HEIGHT: f32 = 20.0;
+const ROW_HEIGHT: f32 = 60.0;
+const CARD_PAD: f32 = 16.0;
+const ICON_SIZE: f32 = 20.0;
+const ICON_GAP: f32 = 14.0;
+const PANEL_PAD_Y: f32 = 14.0;
+const PANEL_MIN_HEIGHT: f32 = 60.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HotkeySpec {
@@ -81,23 +69,29 @@ impl HotkeySpec {
         Some(Self { modifiers, vk })
     }
 
-    pub fn format_label(self) -> String {
-        let mut parts: Vec<String> = Vec::new();
-        if (self.modifiers & MOD_CONTROL) != 0 {
-            parts.push("Ctrl".into());
-        }
-        if (self.modifiers & MOD_ALT) != 0 {
-            parts.push("Alt".into());
-        }
-        if (self.modifiers & MOD_SHIFT) != 0 {
-            parts.push("Shift".into());
-        }
-        if (self.modifiers & MOD_WIN) != 0 {
-            parts.push("Win".into());
-        }
+    /// Labels of each key, modifiers first.
+    pub fn key_labels(self) -> Vec<String> {
+        let mut parts = modifier_labels(self.modifiers);
         parts.push(vk_to_name(self.vk));
-        parts.join(" + ")
+        parts
     }
+
+    pub fn format_label(self) -> String {
+        self.key_labels().join(" + ")
+    }
+}
+
+fn modifier_labels(modifiers: u32) -> Vec<String> {
+    [
+        (MOD_CONTROL, "Ctrl"),
+        (MOD_ALT, "Alt"),
+        (MOD_SHIFT, "Shift"),
+        (MOD_WIN, "Win"),
+    ]
+    .iter()
+    .filter(|(flag, _)| modifiers & flag != 0)
+    .map(|(_, name)| name.to_string())
+    .collect()
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -400,259 +394,102 @@ enum SlotKind {
     Full,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HkBtnId {
-    RecordArea,
-    ClearArea,
-    RecordFull,
-    ClearFull,
-    Close,
-}
+impl SlotKind {
+    const ALL: [SlotKind; 2] = [SlotKind::Area, SlotKind::Full];
 
-struct HkButton {
-    id: HkBtnId,
-    label: &'static str,
-    rect: RECT,
-}
+    fn label(self) -> &'static str {
+        match self {
+            SlotKind::Area => "Capturar área",
+            SlotKind::Full => "Tela inteira",
+        }
+    }
 
-struct HotkeysDialogState {
-    tray_hwnd: HWND,
-    cfg: HotkeyConfig,
-    recording: Option<SlotKind>,
-    status_msg: String,
-    status_is_error: bool,
-    hovered: Option<HkBtnId>,
-    buttons: Vec<HkButton>,
-    dpi: i32,
-    bg_brush: HBRUSH,
-    font_badge: HFONT,
-    font_title: HFONT,
-    font_sub: HFONT,
-    font_label: HFONT,
-    font_key: HFONT,
-    font_btn: HFONT,
-    done: bool,
-}
-
-impl HotkeysDialogState {
-    fn s(&self, px: i32) -> i32 {
-        (px * self.dpi + 48) / 96
+    fn icon(self) -> &'static str {
+        match self {
+            SlotKind::Area => glyph::AREA,
+            SlotKind::Full => glyph::FULL_SCREEN,
+        }
     }
 }
 
-unsafe fn make_font(name: &str, height: i32, weight: i32) -> HFONT {
-    let w = to_wide(name);
-    unsafe { CreateFontW(-height, 0, 0, 0, weight, 0, 0, 0, 0, 0, 0, 5, 0, w.as_ptr()) }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HkBtnId {
+    Record(SlotKind),
+    Clear(SlotKind),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StatusTone {
+    Hint,
+    Success,
+    Warning,
+}
+
+struct HotkeysDialogState {
+    surface: Surface,
+    tray_hwnd: HWND,
+    cfg: HotkeyConfig,
+    recording: Option<SlotKind>,
+    status: (StatusTone, String),
+    buttons: Buttons<HkBtnId>,
+    card: RectF,
+    panel: RectF,
+    done: bool,
 }
 
 pub fn show_hotkeys_dialog(tray_hwnd: HWND, initial: HotkeyConfig) -> HotkeyConfig {
-    unsafe {
-        let hinstance = GetModuleHandleW(null());
-        let class_name = to_wide(HOTKEYS_CLASS_NAME);
-
-        REGISTER_HOTKEYS_CLASS.call_once(|| {
-            let wc = WNDCLASSEXW {
-                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                style: CS_HREDRAW | CS_VREDRAW,
-                lpfnWndProc: Some(hotkeys_wnd_proc),
-                cbClsExtra: 0,
-                cbWndExtra: 0,
-                hInstance: hinstance,
-                hIcon: null_mut(),
-                hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-                hbrBackground: null_mut(),
-                lpszMenuName: null(),
-                lpszClassName: class_name.as_ptr(),
-                hIconSm: null_mut(),
-            };
-            RegisterClassExW(&wc);
-        });
-
-        let title = to_wide("YASCT — Atalhos Globais");
-        let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST,
-            class_name.as_ptr(),
-            title.as_ptr(),
-            WS_POPUP | WS_CAPTION | WS_SYSMENU,
-            0,
-            0,
-            520,
-            340,
-            null_mut(),
-            null_mut(),
-            hinstance,
-            null(),
-        );
-        if hwnd.is_null() {
+    let Some(hwnd) = fluent::create_dialog_window(
+        HOTKEYS_CLASS_NAME,
+        &REGISTER_HOTKEYS_CLASS,
+        Some(hotkeys_wnd_proc),
+        "Atalhos",
+    ) else {
+        return initial;
+    };
+    let surface = match Surface::new(hwnd) {
+        Ok(surface) => surface,
+        Err(err) => {
+            unsafe { DestroyWindow(hwnd) };
+            show_modern_dialog(
+                DialogKind::Warning,
+                "Atalhos",
+                "Não foi possível abrir a janela de atalhos",
+                &err,
+                None,
+                None,
+            );
             return initial;
         }
+    };
 
-        let dark: u32 = 1;
-        let corner: u32 = DWMWCP_ROUND as u32;
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-            &dark as *const u32 as *const c_void,
-            std::mem::size_of::<u32>() as u32,
-        );
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-            &corner as *const u32 as *const c_void,
-            std::mem::size_of::<u32>() as u32,
-        );
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_CAPTION_COLOR as u32,
-            &COL_BG as *const u32 as *const c_void,
-            std::mem::size_of::<u32>() as u32,
-        );
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_TEXT_COLOR as u32,
-            &COL_TEXT as *const u32 as *const c_void,
-            std::mem::size_of::<u32>() as u32,
-        );
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_BORDER_COLOR as u32,
-            &COL_BORDER as *const u32 as *const c_void,
-            std::mem::size_of::<u32>() as u32,
-        );
+    // Re-applying is idempotent and tells whether the saved hotkeys are actually active
+    let inactive = describe_failed_hotkeys(&apply_hotkeys(tray_hwnd, initial));
 
-        let dpi = (GetDpiForWindow(hwnd) as i32).max(96);
-        let s = |px: i32| (px * dpi + 48) / 96;
-        let win_w = s(540);
-        let win_h = s(360);
-
-        let mut cursor = POINT { x: 0, y: 0 };
-        GetCursorPos(&mut cursor);
-        let hmon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
-        let mut mi: MONITORINFO = std::mem::zeroed();
-        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-        let (pos_x, pos_y) = if GetMonitorInfoW(hmon, &mut mi) != 0 {
-            let wr = mi.rcWork;
-            (
-                wr.left + ((wr.right - wr.left) - win_w) / 2,
-                wr.top + ((wr.bottom - wr.top) - win_h) / 2,
-            )
-        } else {
-            (200, 200)
-        };
-
-        windows_sys::Win32::UI::WindowsAndMessaging::MoveWindow(
-            hwnd, pos_x, pos_y, win_w, win_h, 0,
-        );
-
-        let mut client = RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        };
-        GetClientRect(hwnd, &mut client);
-        let cw = client.right - client.left;
-        let ch = client.bottom - client.top;
-        let pad = s(22);
-
-        let row1_top = s(98);
-        let row_h = s(64);
-        let row2_top = row1_top + row_h + s(12);
-        let btn_h = s(30);
-        let def_w = s(74);
-        let clr_w = s(34);
-        let right_edge = cw - pad - s(12);
-
-        let buttons = vec![
-            HkButton {
-                id: HkBtnId::RecordArea,
-                label: "Definir",
-                rect: RECT {
-                    left: right_edge - clr_w - s(6) - def_w,
-                    top: row1_top + (row_h - btn_h) / 2,
-                    right: right_edge - clr_w - s(6),
-                    bottom: row1_top + (row_h + btn_h) / 2,
-                },
-            },
-            HkButton {
-                id: HkBtnId::ClearArea,
-                label: "×",
-                rect: RECT {
-                    left: right_edge - clr_w,
-                    top: row1_top + (row_h - btn_h) / 2,
-                    right: right_edge,
-                    bottom: row1_top + (row_h + btn_h) / 2,
-                },
-            },
-            HkButton {
-                id: HkBtnId::RecordFull,
-                label: "Definir",
-                rect: RECT {
-                    left: right_edge - clr_w - s(6) - def_w,
-                    top: row2_top + (row_h - btn_h) / 2,
-                    right: right_edge - clr_w - s(6),
-                    bottom: row2_top + (row_h + btn_h) / 2,
-                },
-            },
-            HkButton {
-                id: HkBtnId::ClearFull,
-                label: "×",
-                rect: RECT {
-                    left: right_edge - clr_w,
-                    top: row2_top + (row_h - btn_h) / 2,
-                    right: right_edge,
-                    bottom: row2_top + (row_h + btn_h) / 2,
-                },
-            },
-            HkButton {
-                id: HkBtnId::Close,
-                label: "Fechar",
-                rect: RECT {
-                    left: cw - pad - s(92),
-                    top: ch - s(48),
-                    right: cw - pad,
-                    bottom: ch - s(16),
-                },
-            },
-        ];
-
-        // Re-applying is idempotent and tells whether the saved hotkeys are actually active
-        let inactive = describe_failed_hotkeys(&apply_hotkeys(tray_hwnd, initial));
-
+    unsafe {
         let state = Box::into_raw(Box::new(HotkeysDialogState {
+            surface,
             tray_hwnd,
             cfg: initial,
             recording: None,
-            status_is_error: inactive.is_some(),
-            status_msg: inactive.unwrap_or_else(|| {
-                "Clique em \"Definir\" e pressione uma combinação (ex: Ctrl + Alt + A).".into()
-            }),
-            hovered: None,
-            buttons,
-            dpi,
-            bg_brush: CreateSolidBrush(COL_BG),
-            font_badge: make_font("Segoe UI", s(11), 700),
-            font_title: make_font("Segoe UI", s(20), 600),
-            font_sub: make_font("Segoe UI", s(12), 400),
-            font_label: make_font("Segoe UI", s(13), 600),
-            font_key: make_font("Consolas", s(13), 600),
-            font_btn: make_font("Segoe UI", s(12), 600),
+            status: match inactive {
+                Some(warning) => (StatusTone::Warning, warning),
+                None => default_hint(),
+            },
+            buttons: Buttons::new(),
+            card: rect(0.0, 0.0, 0.0, 0.0),
+            panel: rect(0.0, 0.0, 0.0, 0.0),
             done: false,
         }));
-
+        (*state).relayout();
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
 
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
-        InvalidateRect(hwnd, null(), 0);
 
         let mut msg: MSG = std::mem::zeroed();
         loop {
             // Set by the window procedure through the same pointer
-            if (*state).done {
-                break;
-            }
-            if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
+            if (*state).done || GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
                 break;
             }
             TranslateMessage(&msg);
@@ -661,32 +498,282 @@ pub fn show_hotkeys_dialog(tray_hwnd: HWND, initial: HotkeyConfig) -> HotkeyConf
 
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         let state = Box::from_raw(state);
-        let final_cfg = state.cfg;
         DestroyWindow(hwnd);
         while PeekMessageW(&mut msg, hwnd, 0, 0, PM_NOREMOVE) != 0 {
             if GetMessageW(&mut msg, hwnd, 0, 0) <= 0 {
                 break;
             }
         }
-
-        DeleteObject(state.bg_brush);
-        DeleteObject(state.font_badge);
-        DeleteObject(state.font_title);
-        DeleteObject(state.font_sub);
-        DeleteObject(state.font_label);
-        DeleteObject(state.font_key);
-        DeleteObject(state.font_btn);
-
-        final_cfg
+        state.cfg
     }
 }
 
-fn pt_in_rect(r: &RECT, x: i32, y: i32) -> bool {
-    x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
+fn default_hint() -> (StatusTone, String) {
+    (
+        StatusTone::Hint,
+        "Combinações do Windows ou já em uso são bloqueadas.".into(),
+    )
 }
 
-unsafe fn is_vk_down(vk: u16) -> bool {
-    (unsafe { GetKeyState(vk as i32) } as u16 & 0x8000) != 0
+impl HotkeysDialogState {
+    fn slot(&self, slot: SlotKind) -> Option<HotkeySpec> {
+        match slot {
+            SlotKind::Area => self.cfg.area,
+            SlotKind::Full => self.cfg.full,
+        }
+    }
+
+    fn set_slot(&mut self, slot: SlotKind, spec: Option<HotkeySpec>) {
+        match slot {
+            SlotKind::Area => self.cfg.area = spec,
+            SlotKind::Full => self.cfg.full = spec,
+        }
+    }
+
+    /// Recording, and the last combination was not refused.
+    fn waiting_for_keys(&self) -> bool {
+        self.recording.is_some() && self.status.0 != StatusTone::Warning
+    }
+
+    fn row_rect(&self, index: usize) -> RectF {
+        rect(
+            self.card.left,
+            self.card.top + ROW_HEIGHT * index as f32,
+            self.card.width(),
+            ROW_HEIGHT,
+        )
+    }
+
+    fn panel_text_rect(&self) -> RectF {
+        RectF {
+            left: self.panel.left + CARD_PAD + ICON_SIZE + ICON_GAP,
+            right: self.panel.right - CARD_PAD,
+            ..self.panel
+        }
+    }
+
+    fn relayout(&mut self) {
+        let card_top = TOP + HEADING_HEIGHT + SUBTITLE_HEIGHT + 16.0;
+        let card_w = WIDTH - PAD * 2.0;
+        self.card = rect(
+            PAD,
+            card_top,
+            card_w,
+            ROW_HEIGHT * SlotKind::ALL.len() as f32,
+        );
+        self.panel = rect(PAD, self.card.bottom + 12.0, card_w, PANEL_MIN_HEIGHT);
+        if !self.waiting_for_keys() {
+            // Conflict messages may take several lines
+            let text_w = self.panel_text_rect().width();
+            let text_h = self.surface.measure(&self.status.1, BODY, Some(text_w)).1;
+            self.panel.bottom = self.panel.top + (text_h + PANEL_PAD_Y * 2.0).max(PANEL_MIN_HEIGHT);
+        }
+
+        let mut buttons = Vec::new();
+        for (i, slot) in SlotKind::ALL.into_iter().enumerate() {
+            let row = self.row_rect(i);
+            let top = row.top + (ROW_HEIGHT - BUTTON_HEIGHT) / 2.0;
+            let clear_left = row.right - 12.0 - BUTTON_HEIGHT;
+            let record_left = clear_left - 4.0 - BUTTON_HEIGHT;
+            buttons.push(Button {
+                id: HkBtnId::Record(slot),
+                label: String::new(),
+                icon: Some(glyph::EDIT),
+                style: ButtonStyle::Standard,
+                rect: rect(record_left, top, BUTTON_HEIGHT, BUTTON_HEIGHT),
+            });
+            if self.slot(slot).is_some() {
+                buttons.push(Button {
+                    id: HkBtnId::Clear(slot),
+                    label: String::new(),
+                    icon: Some(glyph::CLEAR),
+                    style: ButtonStyle::Subtle,
+                    rect: rect(clear_left, top, BUTTON_HEIGHT, BUTTON_HEIGHT),
+                });
+            }
+        }
+        self.buttons.set(buttons);
+        self.surface.resize_client(WIDTH, self.panel.bottom + PAD);
+        self.surface.set_opaque_area(None);
+        self.surface.invalidate();
+    }
+
+    fn draw(&self, painter: &Painter) {
+        let theme = painter.theme();
+        let text_w = WIDTH - PAD * 2.0;
+        painter.text(
+            "Atalhos globais",
+            rect(PAD, TOP, text_w, HEADING_HEIGHT),
+            TITLE,
+            theme.text,
+            Align::Left,
+        );
+        painter.text(
+            "Funcionam em qualquer aplicativo.",
+            rect(PAD, TOP + HEADING_HEIGHT, text_w, SUBTITLE_HEIGHT),
+            BODY,
+            theme.muted,
+            Align::Left,
+        );
+
+        painter.card(self.card);
+        for (i, slot) in SlotKind::ALL.into_iter().enumerate() {
+            let row = self.row_rect(i);
+            if i > 0 {
+                painter.divider(row.left, row.right, row.top);
+            }
+            let icon = rect(row.left + CARD_PAD, row.top, ICON_SIZE, ROW_HEIGHT);
+            painter.icon(slot.icon(), icon, ICON_SIZE, theme.text);
+            let keys_right = row.right - 12.0 - BUTTON_HEIGHT * 2.0 - 4.0 - 12.0;
+            let label = RectF {
+                left: icon.right + ICON_GAP,
+                right: keys_right,
+                ..row
+            };
+            painter.text(slot.label(), label, BODY, theme.text, Align::Left);
+            match self.slot(slot) {
+                Some(spec) => {
+                    painter.keys(&spec.key_labels(), keys_right, (row.top + row.bottom) / 2.0);
+                }
+                None => painter.text("Não definido", label, BODY, theme.muted, Align::Right),
+            }
+        }
+
+        let panel = self.panel;
+        let icon = rect(panel.left + CARD_PAD, panel.top, ICON_SIZE, panel.height());
+        let text = self.panel_text_rect();
+        if let Some(slot) = self.recording.filter(|_| self.waiting_for_keys()) {
+            painter.active_card(panel);
+            painter.icon(glyph::KEYBOARD, icon, ICON_SIZE, theme.accent);
+            let title = match slot {
+                SlotKind::Area => "Pressione o atalho da área",
+                SlotKind::Full => "Pressione o atalho da tela inteira",
+            };
+            let top = panel.top + (panel.height() - 36.0) / 2.0;
+            painter.text(
+                title,
+                rect(text.left, top, text.width(), 20.0),
+                BODY,
+                theme.text,
+                Align::Left,
+            );
+            painter.text(
+                "Esc cancela",
+                rect(text.left, top + 20.0, text.width(), 16.0),
+                CAPTION,
+                theme.muted,
+                Align::Left,
+            );
+            let mut keys = modifier_labels(unsafe { held_modifiers() });
+            keys.push("…".into());
+            painter.keys(
+                &keys,
+                panel.right - CARD_PAD,
+                (panel.top + panel.bottom) / 2.0,
+            );
+        } else {
+            let (tone, message) = &self.status;
+            let (icon_glyph, icon_color, text_color) = match tone {
+                StatusTone::Hint => (glyph::INFO, theme.muted, theme.muted),
+                StatusTone::Success => (glyph::DONE, theme.success, theme.text),
+                StatusTone::Warning => (glyph::WARNING, theme.warning, theme.text),
+            };
+            if self.recording.is_some() {
+                painter.active_card(panel);
+            } else {
+                painter.card(panel);
+            }
+            painter.icon(icon_glyph, icon, ICON_SIZE, icon_color);
+            painter.paragraph(message, text, BODY, text_color);
+        }
+        self.buttons.draw(painter);
+    }
+
+    fn on_click(&mut self, button: HkBtnId) {
+        match button {
+            HkBtnId::Record(slot) if self.recording == Some(slot) => {
+                self.recording = None;
+                self.status = default_hint();
+            }
+            HkBtnId::Record(slot) => {
+                self.recording = Some(slot);
+                self.status = default_hint();
+            }
+            HkBtnId::Clear(slot) => {
+                self.recording = None;
+                self.set_slot(slot, None);
+                save_config(self.cfg);
+                apply_hotkeys(self.tray_hwnd, self.cfg);
+                self.status = (
+                    StatusTone::Success,
+                    format!("Atalho removido: {}.", slot.label()),
+                );
+            }
+        }
+        self.relayout();
+    }
+
+    fn on_key(&mut self, vk: u16) {
+        if vk == VK_ESCAPE {
+            if self.recording.take().is_some() {
+                self.status = default_hint();
+                self.relayout();
+            } else {
+                self.done = true;
+            }
+            return;
+        }
+        let Some(slot) = self.recording else { return };
+        // Wait until a non-modifier key is pressed
+        if matches!(vk, VK_CONTROL | VK_MENU | VK_SHIFT | VK_LWIN | VK_RWIN) {
+            self.surface.invalidate();
+            return;
+        }
+        let candidate = HotkeySpec {
+            modifiers: unsafe { held_modifiers() },
+            vk: vk as u32,
+        };
+        let other = match slot {
+            SlotKind::Area => self.cfg.full,
+            SlotKind::Full => self.cfg.area,
+        };
+        self.status =
+            match validate_and_probe_hotkey(self.tray_hwnd, candidate, other, self.slot(slot)) {
+                Ok(()) => {
+                    self.set_slot(slot, Some(candidate));
+                    self.recording = None;
+                    save_config(self.cfg);
+                    match describe_failed_hotkeys(&apply_hotkeys(self.tray_hwnd, self.cfg)) {
+                        Some(warning) => (StatusTone::Warning, warning),
+                        None => (
+                            StatusTone::Success,
+                            format!("Atalho salvo: {}.", candidate.format_label()),
+                        ),
+                    }
+                }
+                // Keeps recording, so another combination can be tried right away
+                Err(err) => (StatusTone::Warning, err),
+            };
+        self.relayout();
+    }
+}
+
+unsafe fn held_modifiers() -> u32 {
+    let down = |vk: u16| (unsafe { GetKeyState(vk as i32) }) < 0;
+    let mut modifiers = 0;
+    if down(VK_CONTROL) {
+        modifiers |= MOD_CONTROL;
+    }
+    if down(VK_MENU) {
+        modifiers |= MOD_ALT;
+    }
+    if down(VK_SHIFT) {
+        modifiers |= MOD_SHIFT;
+    }
+    if down(VK_LWIN) || down(VK_RWIN) {
+        modifiers |= MOD_WIN;
+    }
+    modifiers
 }
 
 unsafe extern "system" fn hotkeys_wnd_proc(
@@ -708,356 +795,39 @@ unsafe extern "system" fn hotkeys_wnd_proc(
                 state.done = true;
                 0
             }
-            WM_SETCURSOR => {
-                let c = if state.hovered.is_some() {
-                    IDC_HAND
-                } else {
-                    IDC_ARROW
-                };
-                SetCursor(LoadCursorW(null_mut(), c));
-                1
-            }
-            WM_MOUSEMOVE => {
-                let x = (lparam & 0xFFFF) as i16 as i32;
-                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-                let prev = state.hovered;
-                state.hovered = state
-                    .buttons
-                    .iter()
-                    .find(|b| pt_in_rect(&b.rect, x, y))
-                    .map(|b| b.id);
-                if prev != state.hovered {
-                    InvalidateRect(hwnd, null(), 0);
-                }
-                0
-            }
-            WM_LBUTTONDOWN => {
-                let x = (lparam & 0xFFFF) as i16 as i32;
-                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-                if let Some(btn_id) = state
-                    .buttons
-                    .iter()
-                    .find(|b| pt_in_rect(&b.rect, x, y))
-                    .map(|b| b.id)
-                {
-                    match btn_id {
-                        HkBtnId::RecordArea => {
-                            state.recording = Some(SlotKind::Area);
-                            state.status_msg =
-                                "Pressione a combinação desejada para Captura de Área (ESC cancela)..."
-                                    .into();
-                            state.status_is_error = false;
-                        }
-                        HkBtnId::ClearArea => {
-                            state.recording = None;
-                            state.cfg.area = None;
-                            save_config(state.cfg);
-                            apply_hotkeys(state.tray_hwnd, state.cfg);
-                            state.status_msg = "Atalho de Captura de Área removido.".into();
-                            state.status_is_error = false;
-                        }
-                        HkBtnId::RecordFull => {
-                            state.recording = Some(SlotKind::Full);
-                            state.status_msg =
-                                "Pressione a combinação desejada para Tela Inteira (ESC cancela)..."
-                                    .into();
-                            state.status_is_error = false;
-                        }
-                        HkBtnId::ClearFull => {
-                            state.recording = None;
-                            state.cfg.full = None;
-                            save_config(state.cfg);
-                            apply_hotkeys(state.tray_hwnd, state.cfg);
-                            state.status_msg = "Atalho de Tela Inteira removido.".into();
-                            state.status_is_error = false;
-                        }
-                        HkBtnId::Close => {
-                            state.done = true;
-                        }
-                    }
-                    InvalidateRect(hwnd, null(), 0);
+            WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {
+                if let Some(button) = state.buttons.on_mouse(&state.surface, msg, lparam) {
+                    state.on_click(button);
                 }
                 0
             }
             WM_INPUTLANGCHANGE => {
                 // Key labels depend on the active layout
-                InvalidateRect(hwnd, null(), 0);
+                state.surface.invalidate();
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
-                let vk = wparam as u16;
-                if vk == VK_ESCAPE {
-                    if state.recording.is_some() {
-                        state.recording = None;
-                        state.status_msg = "Gravação de atalho cancelada.".into();
-                        state.status_is_error = false;
-                        InvalidateRect(hwnd, null(), 0);
-                    } else {
-                        state.done = true;
-                    }
-                    return 0;
-                }
-
-                if let Some(slot) = state.recording {
-                    // Wait until a non-modifier key is pressed
-                    if matches!(vk, VK_CONTROL | VK_MENU | VK_SHIFT | VK_LWIN | VK_RWIN) {
-                        return 0;
-                    }
-                    let mut mods = 0u32;
-                    if is_vk_down(VK_CONTROL) {
-                        mods |= MOD_CONTROL;
-                    }
-                    if is_vk_down(VK_MENU) {
-                        mods |= MOD_ALT;
-                    }
-                    if is_vk_down(VK_SHIFT) {
-                        mods |= MOD_SHIFT;
-                    }
-                    if is_vk_down(VK_LWIN) || is_vk_down(VK_RWIN) {
-                        mods |= MOD_WIN;
-                    }
-                    let cand = HotkeySpec {
-                        modifiers: mods,
-                        vk: vk as u32,
-                    };
-                    let (current_slot, other_slot) = match slot {
-                        SlotKind::Area => (state.cfg.area, state.cfg.full),
-                        SlotKind::Full => (state.cfg.full, state.cfg.area),
-                    };
-
-                    match validate_and_probe_hotkey(state.tray_hwnd, cand, other_slot, current_slot)
-                    {
-                        Ok(()) => {
-                            match slot {
-                                SlotKind::Area => state.cfg.area = Some(cand),
-                                SlotKind::Full => state.cfg.full = Some(cand),
-                            }
-                            save_config(state.cfg);
-                            let inactive =
-                                describe_failed_hotkeys(&apply_hotkeys(state.tray_hwnd, state.cfg));
-                            state.recording = None;
-                            state.status_is_error = inactive.is_some();
-                            state.status_msg = inactive.unwrap_or_else(|| {
-                                format!("Atalho salvo com sucesso: {}", cand.format_label())
-                            });
-                        }
-                        Err(err) => {
-                            state.status_msg = err;
-                            state.status_is_error = true;
-                        }
-                    }
-                    InvalidateRect(hwnd, null(), 0);
+                state.on_key(wparam as u16);
+                0
+            }
+            // Releasing Alt would otherwise open the window menu while recording
+            WM_KEYUP | WM_SYSKEYUP if state.recording.is_some() => {
+                state.surface.invalidate();
+                0
+            }
+            WM_SETTINGCHANGE => {
+                if state.surface.refresh_theme() {
+                    state.surface.invalidate();
                 }
                 0
             }
+            WM_DPICHANGED => {
+                state.surface.set_dpi_from_message(wparam, lparam);
+                state.relayout();
+                0
+            }
             WM_PAINT => {
-                let mut ps: PAINTSTRUCT = std::mem::zeroed();
-                let hdc = BeginPaint(hwnd, &mut ps);
-                let mut client = RECT {
-                    left: 0,
-                    top: 0,
-                    right: 0,
-                    bottom: 0,
-                };
-                GetClientRect(hwnd, &mut client);
-                let cw = client.right - client.left;
-                let ch = client.bottom - client.top;
-                FillRect(hdc, &client, state.bg_brush);
-                SetBkMode(hdc, TRANSPARENT as i32);
-
-                let pad = state.s(22);
-
-                // Badge
-                draw_rounded_box(
-                    hdc,
-                    RECT {
-                        left: pad,
-                        top: state.s(16),
-                        right: pad + state.s(66),
-                        bottom: state.s(36),
-                    },
-                    state.s(10),
-                    COL_PRIMARY,
-                    COL_PRIMARY,
-                );
-                draw_text_in(
-                    hdc,
-                    state.font_badge,
-                    COL_TEXT,
-                    "ATALHOS",
-                    RECT {
-                        left: pad,
-                        top: state.s(16),
-                        right: pad + state.s(66),
-                        bottom: state.s(36),
-                    },
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                );
-
-                // Title & subtitle
-                draw_text_in(
-                    hdc,
-                    state.font_title,
-                    COL_TEXT,
-                    "Atalhos Globais",
-                    RECT {
-                        left: pad,
-                        top: state.s(42),
-                        right: cw - pad,
-                        bottom: state.s(68),
-                    },
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-                );
-                draw_text_in(
-                    hdc,
-                    state.font_sub,
-                    COL_MUTED,
-                    "Nenhum atalho vem pré-cadastrado. Atalhos do Windows ou em uso são bloqueados.",
-                    RECT {
-                        left: pad,
-                        top: state.s(70),
-                        right: cw - pad,
-                        bottom: state.s(88),
-                    },
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-                );
-
-                // Two slot cards
-                let row1_top = state.s(98);
-                let row_h = state.s(64);
-                let row2_top = row1_top + row_h + state.s(12);
-                let rows = [
-                    (
-                        SlotKind::Area,
-                        "Captura de área de seleção",
-                        state.cfg.area,
-                        row1_top,
-                    ),
-                    (
-                        SlotKind::Full,
-                        "Captura de tela inteira",
-                        state.cfg.full,
-                        row2_top,
-                    ),
-                ];
-
-                for (slot, label, hk, top) in rows {
-                    let is_rec = state.recording == Some(slot);
-                    let border_col = if is_rec { COL_PRIMARY } else { COL_BORDER };
-                    draw_rounded_box(
-                        hdc,
-                        RECT {
-                            left: pad,
-                            top,
-                            right: cw - pad,
-                            bottom: top + row_h,
-                        },
-                        state.s(8),
-                        COL_SURFACE,
-                        border_col,
-                    );
-
-                    draw_text_in(
-                        hdc,
-                        state.font_label,
-                        COL_TEXT,
-                        label,
-                        RECT {
-                            left: pad + state.s(14),
-                            top: top + state.s(8),
-                            right: cw - pad - state.s(130),
-                            bottom: top + state.s(30),
-                        },
-                        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-                    );
-
-                    let val_str = if is_rec {
-                        "Aguardando teclas...".to_string()
-                    } else if let Some(spec) = hk {
-                        spec.format_label()
-                    } else {
-                        "Não definido".to_string()
-                    };
-                    let val_col = if is_rec {
-                        COL_PRIMARY_HOVER
-                    } else if hk.is_some() {
-                        COL_SUCCESS
-                    } else {
-                        COL_MUTED
-                    };
-                    draw_text_in(
-                        hdc,
-                        state.font_key,
-                        val_col,
-                        &val_str,
-                        RECT {
-                            left: pad + state.s(14),
-                            top: top + state.s(32),
-                            right: cw - pad - state.s(130),
-                            bottom: top + row_h - state.s(6),
-                        },
-                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                    );
-                }
-
-                // Status message banner
-                let status_col = if state.status_is_error {
-                    COL_WARN
-                } else {
-                    COL_MUTED
-                };
-                draw_text_in(
-                    hdc,
-                    state.font_sub,
-                    status_col,
-                    &state.status_msg,
-                    RECT {
-                        left: pad,
-                        top: row2_top + row_h + state.s(10),
-                        right: cw - pad,
-                        bottom: ch - state.s(54),
-                    },
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                );
-
-                // Buttons
-                for btn in &state.buttons {
-                    let is_hov = state.hovered == Some(btn.id);
-                    let bg = match btn.id {
-                        HkBtnId::RecordArea | HkBtnId::RecordFull => {
-                            if is_hov {
-                                COL_PRIMARY_HOVER
-                            } else {
-                                COL_PRIMARY
-                            }
-                        }
-                        HkBtnId::ClearArea | HkBtnId::ClearFull => {
-                            if is_hov {
-                                COL_DANGER
-                            } else {
-                                COL_SECONDARY
-                            }
-                        }
-                        HkBtnId::Close => {
-                            if is_hov {
-                                COL_SECONDARY_HOVER
-                            } else {
-                                COL_SECONDARY
-                            }
-                        }
-                    };
-                    draw_rounded_box(hdc, btn.rect, state.s(6), bg, bg);
-                    draw_text_in(
-                        hdc,
-                        state.font_btn,
-                        COL_TEXT,
-                        btn.label,
-                        btn.rect,
-                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                    );
-                }
-
-                EndPaint(hwnd, &ps);
+                state.surface.paint(|painter| state.draw(painter));
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -1065,33 +835,10 @@ unsafe extern "system" fn hotkeys_wnd_proc(
     }
 }
 
-unsafe fn draw_rounded_box(hdc: HDC, r: RECT, radius: i32, fill: u32, border: u32) {
-    unsafe {
-        let brush = CreateSolidBrush(fill);
-        let pen = CreatePen(PS_SOLID, 1, border);
-        let old_b = SelectObject(hdc, brush as HGDIOBJ);
-        let old_p = SelectObject(hdc, pen as HGDIOBJ);
-        RoundRect(hdc, r.left, r.top, r.right, r.bottom, radius, radius);
-        SelectObject(hdc, old_p);
-        SelectObject(hdc, old_b);
-        DeleteObject(pen);
-        DeleteObject(brush);
-    }
-}
-
-unsafe fn draw_text_in(hdc: HDC, font: HFONT, color: u32, text: &str, mut r: RECT, flags: u32) {
-    unsafe {
-        let old_f = SelectObject(hdc, font as HGDIOBJ);
-        SetTextColor(hdc, color);
-        let w = to_wide(text);
-        DrawTextW(hdc, w.as_ptr(), -1, &mut r, flags);
-        SelectObject(hdc, old_f);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::win_util::to_wide;
 
     #[test]
     fn blocks_standard_windows_and_editing_shortcuts() {
