@@ -151,24 +151,90 @@ pub unsafe fn draw_tool_icon(
             ToolButtonId::QrCode => {
                 let s = r * 0.68;
                 let g = r * 0.22;
-                rt.DrawRectangle(&rect_f(cx - g - s, cy - g - s, cx - g, cy - g), &brush, 1.4, None);
-                rt.DrawRectangle(&rect_f(cx + g, cy - g - s, cx + g + s, cy - g), &brush, 1.4, None);
-                rt.DrawRectangle(&rect_f(cx - g - s, cy + g, cx - g, cy + g + s), &brush, 1.4, None);
+                rt.DrawRectangle(
+                    &rect_f(cx - g - s, cy - g - s, cx - g, cy - g),
+                    &brush,
+                    1.4,
+                    None,
+                );
+                rt.DrawRectangle(
+                    &rect_f(cx + g, cy - g - s, cx + g + s, cy - g),
+                    &brush,
+                    1.4,
+                    None,
+                );
+                rt.DrawRectangle(
+                    &rect_f(cx - g - s, cy + g, cx - g, cy + g + s),
+                    &brush,
+                    1.4,
+                    None,
+                );
                 let m = s * 0.44;
                 rt.FillRectangle(&rect_f(cx + g, cy + g, cx + g + m, cy + g + m), &brush);
-                rt.FillRectangle(&rect_f(cx + g + m + 1.2, cy + g + m + 1.2, cx + g + s, cy + g + s), &brush);
+                rt.FillRectangle(
+                    &rect_f(cx + g + m + 1.2, cy + g + m + 1.2, cx + g + s, cy + g + s),
+                    &brush,
+                );
             }
             ToolButtonId::Ocr => {
                 let d = r * 1.0;
                 let arm = r * 0.45;
-                rt.DrawLine(pt(cx - d, cy - d + arm), pt(cx - d, cy - d), &brush, 1.4, None);
-                rt.DrawLine(pt(cx - d, cy - d), pt(cx - d + arm, cy - d), &brush, 1.4, None);
-                rt.DrawLine(pt(cx + d - arm, cy - d), pt(cx + d, cy - d), &brush, 1.4, None);
-                rt.DrawLine(pt(cx + d, cy - d), pt(cx + d, cy - d + arm), &brush, 1.4, None);
-                rt.DrawLine(pt(cx - d, cy + d - arm), pt(cx - d, cy + d), &brush, 1.4, None);
-                rt.DrawLine(pt(cx - d, cy + d), pt(cx - d + arm, cy + d), &brush, 1.4, None);
-                rt.DrawLine(pt(cx + d - arm, cy + d), pt(cx + d, cy + d), &brush, 1.4, None);
-                rt.DrawLine(pt(cx + d, cy + d), pt(cx + d, cy + d - arm), &brush, 1.4, None);
+                rt.DrawLine(
+                    pt(cx - d, cy - d + arm),
+                    pt(cx - d, cy - d),
+                    &brush,
+                    1.4,
+                    None,
+                );
+                rt.DrawLine(
+                    pt(cx - d, cy - d),
+                    pt(cx - d + arm, cy - d),
+                    &brush,
+                    1.4,
+                    None,
+                );
+                rt.DrawLine(
+                    pt(cx + d - arm, cy - d),
+                    pt(cx + d, cy - d),
+                    &brush,
+                    1.4,
+                    None,
+                );
+                rt.DrawLine(
+                    pt(cx + d, cy - d),
+                    pt(cx + d, cy - d + arm),
+                    &brush,
+                    1.4,
+                    None,
+                );
+                rt.DrawLine(
+                    pt(cx - d, cy + d - arm),
+                    pt(cx - d, cy + d),
+                    &brush,
+                    1.4,
+                    None,
+                );
+                rt.DrawLine(
+                    pt(cx - d, cy + d),
+                    pt(cx - d + arm, cy + d),
+                    &brush,
+                    1.4,
+                    None,
+                );
+                rt.DrawLine(
+                    pt(cx + d - arm, cy + d),
+                    pt(cx + d, cy + d),
+                    &brush,
+                    1.4,
+                    None,
+                );
+                rt.DrawLine(
+                    pt(cx + d, cy + d),
+                    pt(cx + d, cy + d - arm),
+                    &brush,
+                    1.4,
+                    None,
+                );
                 draw_centered_text(rt, dwrite, "A", bounds, 10.0, true, &brush);
             }
         }
@@ -192,28 +258,112 @@ pub unsafe fn draw_action_icon(
     unsafe {
         match id {
             ActionButtonId::Undo => {
-                rt.DrawLine(pt(cx - r * 0.7, cy - r * 0.2), pt(cx + r * 0.5, cy - r * 0.2), &brush, 1.5, None);
-                rt.DrawLine(pt(cx + r * 0.5, cy - r * 0.2), pt(cx + r * 0.5, cy + r * 0.55), &brush, 1.5, None);
-                rt.DrawLine(pt(cx + r * 0.5, cy + r * 0.55), pt(cx - r * 0.3, cy + r * 0.55), &brush, 1.5, None);
-                rt.DrawLine(pt(cx - r * 0.7, cy - r * 0.2), pt(cx - r * 0.2, cy - r * 0.7), &brush, 1.5, None);
-                rt.DrawLine(pt(cx - r * 0.7, cy - r * 0.2), pt(cx - r * 0.2, cy + r * 0.3), &brush, 1.5, None);
+                rt.DrawLine(
+                    pt(cx - r * 0.7, cy - r * 0.2),
+                    pt(cx + r * 0.5, cy - r * 0.2),
+                    &brush,
+                    1.5,
+                    None,
+                );
+                rt.DrawLine(
+                    pt(cx + r * 0.5, cy - r * 0.2),
+                    pt(cx + r * 0.5, cy + r * 0.55),
+                    &brush,
+                    1.5,
+                    None,
+                );
+                rt.DrawLine(
+                    pt(cx + r * 0.5, cy + r * 0.55),
+                    pt(cx - r * 0.3, cy + r * 0.55),
+                    &brush,
+                    1.5,
+                    None,
+                );
+                rt.DrawLine(
+                    pt(cx - r * 0.7, cy - r * 0.2),
+                    pt(cx - r * 0.2, cy - r * 0.7),
+                    &brush,
+                    1.5,
+                    None,
+                );
+                rt.DrawLine(
+                    pt(cx - r * 0.7, cy - r * 0.2),
+                    pt(cx - r * 0.2, cy + r * 0.3),
+                    &brush,
+                    1.5,
+                    None,
+                );
             }
             ActionButtonId::Redo => {
-                rt.DrawLine(pt(cx + r * 0.7, cy - r * 0.2), pt(cx - r * 0.5, cy - r * 0.2), &brush, 1.5, None);
-                rt.DrawLine(pt(cx - r * 0.5, cy - r * 0.2), pt(cx - r * 0.5, cy + r * 0.55), &brush, 1.5, None);
-                rt.DrawLine(pt(cx - r * 0.5, cy + r * 0.55), pt(cx + r * 0.3, cy + r * 0.55), &brush, 1.5, None);
-                rt.DrawLine(pt(cx + r * 0.7, cy - r * 0.2), pt(cx + r * 0.2, cy - r * 0.7), &brush, 1.5, None);
-                rt.DrawLine(pt(cx + r * 0.7, cy - r * 0.2), pt(cx + r * 0.2, cy + r * 0.3), &brush, 1.5, None);
+                rt.DrawLine(
+                    pt(cx + r * 0.7, cy - r * 0.2),
+                    pt(cx - r * 0.5, cy - r * 0.2),
+                    &brush,
+                    1.5,
+                    None,
+                );
+                rt.DrawLine(
+                    pt(cx - r * 0.5, cy - r * 0.2),
+                    pt(cx - r * 0.5, cy + r * 0.55),
+                    &brush,
+                    1.5,
+                    None,
+                );
+                rt.DrawLine(
+                    pt(cx - r * 0.5, cy + r * 0.55),
+                    pt(cx + r * 0.3, cy + r * 0.55),
+                    &brush,
+                    1.5,
+                    None,
+                );
+                rt.DrawLine(
+                    pt(cx + r * 0.7, cy - r * 0.2),
+                    pt(cx + r * 0.2, cy - r * 0.7),
+                    &brush,
+                    1.5,
+                    None,
+                );
+                rt.DrawLine(
+                    pt(cx + r * 0.7, cy - r * 0.2),
+                    pt(cx + r * 0.2, cy + r * 0.3),
+                    &brush,
+                    1.5,
+                    None,
+                );
             }
             ActionButtonId::ClearAll => {
                 let w = r * 0.72;
                 let top_y = cy - r * 0.45;
                 let bot_y = cy + r * 0.85;
-                rt.DrawLine(pt(cx - w * 1.2, top_y), pt(cx + w * 1.2, top_y), &brush, 1.5, None);
-                rt.DrawLine(pt(cx - w * 0.45, top_y - r * 0.35), pt(cx + w * 0.45, top_y - r * 0.35), &brush, 1.4, None);
+                rt.DrawLine(
+                    pt(cx - w * 1.2, top_y),
+                    pt(cx + w * 1.2, top_y),
+                    &brush,
+                    1.5,
+                    None,
+                );
+                rt.DrawLine(
+                    pt(cx - w * 0.45, top_y - r * 0.35),
+                    pt(cx + w * 0.45, top_y - r * 0.35),
+                    &brush,
+                    1.4,
+                    None,
+                );
                 rt.DrawRectangle(&rect_f(cx - w, top_y, cx + w, bot_y), &brush, 1.4, None);
-                rt.DrawLine(pt(cx - w * 0.35, top_y + r * 0.28), pt(cx - w * 0.35, bot_y - r * 0.22), &brush, 1.2, None);
-                rt.DrawLine(pt(cx + w * 0.35, top_y + r * 0.28), pt(cx + w * 0.35, bot_y - r * 0.22), &brush, 1.2, None);
+                rt.DrawLine(
+                    pt(cx - w * 0.35, top_y + r * 0.28),
+                    pt(cx - w * 0.35, bot_y - r * 0.22),
+                    &brush,
+                    1.2,
+                    None,
+                );
+                rt.DrawLine(
+                    pt(cx + w * 0.35, top_y + r * 0.28),
+                    pt(cx + w * 0.35, bot_y - r * 0.22),
+                    &brush,
+                    1.2,
+                    None,
+                );
             }
             ActionButtonId::Copy => {
                 let w = r * 1.15;
@@ -239,8 +389,18 @@ pub unsafe fn draw_action_icon(
                     radiusY: 1.5,
                 };
                 rt.DrawRoundedRectangle(&outer, &brush, 1.4, None);
-                rt.DrawRectangle(&rect_f(cx - d * 0.55, cy - d, cx + d * 0.45, cy - d * 0.25), &brush, 1.2, None);
-                rt.DrawRectangle(&rect_f(cx - d * 0.55, cy + d * 0.15, cx + d * 0.55, cy + d), &brush, 1.2, None);
+                rt.DrawRectangle(
+                    &rect_f(cx - d * 0.55, cy - d, cx + d * 0.45, cy - d * 0.25),
+                    &brush,
+                    1.2,
+                    None,
+                );
+                rt.DrawRectangle(
+                    &rect_f(cx - d * 0.55, cy + d * 0.15, cx + d * 0.55, cy + d),
+                    &brush,
+                    1.2,
+                    None,
+                );
             }
             ActionButtonId::Share => {
                 let p_left = pt(cx - r * 0.68, cy);
@@ -249,9 +409,30 @@ pub unsafe fn draw_action_icon(
                 rt.DrawLine(p_left, p_top, &brush, 1.4, None);
                 rt.DrawLine(p_left, p_bot, &brush, 1.4, None);
                 let nr = 2.2;
-                rt.FillEllipse(&D2D1_ELLIPSE { point: p_left, radiusX: nr, radiusY: nr }, &brush);
-                rt.FillEllipse(&D2D1_ELLIPSE { point: p_top, radiusX: nr, radiusY: nr }, &brush);
-                rt.FillEllipse(&D2D1_ELLIPSE { point: p_bot, radiusX: nr, radiusY: nr }, &brush);
+                rt.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: p_left,
+                        radiusX: nr,
+                        radiusY: nr,
+                    },
+                    &brush,
+                );
+                rt.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: p_top,
+                        radiusX: nr,
+                        radiusY: nr,
+                    },
+                    &brush,
+                );
+                rt.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: p_bot,
+                        radiusX: nr,
+                        radiusY: nr,
+                    },
+                    &brush,
+                );
             }
             ActionButtonId::Minimize => {
                 rt.DrawLine(

@@ -22,21 +22,21 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow,
-    DispatchMessageW, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA, GetClientRect,
-    GetCursorPos, GetMessageW, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, HICON,
-    IDC_ARROW, IDC_HAND, IMAGE_ICON, KillTimer, LR_DEFAULTCOLOR, LoadCursorW, LoadImageW, MSG,
-    PM_NOREMOVE, PeekMessageW, PostMessageW, RegisterClassExW, SW_SHOW, SendMessageW, SetCursor,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage,
-    WM_APP, WM_CLOSE, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_TIMER,
-    WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU,
-    WS_TABSTOP, WS_VISIBLE, WS_HSCROLL, WS_VSCROLL,
+    DispatchMessageW, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA,
+    GetClientRect, GetCursorPos, GetMessageW, GetWindowLongPtrW, GetWindowTextLengthW,
+    GetWindowTextW, HICON, IDC_ARROW, IDC_HAND, IMAGE_ICON, KillTimer, LR_DEFAULTCOLOR,
+    LoadCursorW, LoadImageW, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW, RegisterClassExW,
+    SW_SHOW, SendMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+    SetWindowTextW, ShowWindow, TranslateMessage, WM_APP, WM_CLOSE, WM_CTLCOLOREDIT,
+    WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_CHILD,
+    WS_CLIPCHILDREN, WS_EX_TOPMOST, WS_HSCROLL, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    WS_VSCROLL,
 };
 
+use crate::clipboard;
 use crate::updater::{self, CURRENT_VERSION, CheckOutcome, UpdateInfo};
-use crate::win_util::{
-    copy_to_clipboard, save_text_file_dialog, show_save_error_dialog, to_wide,
-};
+use crate::win_util::{save_text_file_dialog, show_save_error_dialog, to_wide};
 
 static REGISTER_DIALOG_CLASS: Once = Once::new();
 const DIALOG_CLASS_NAME: &str = "YasctModernDialogClass";
@@ -379,7 +379,7 @@ fn run_dialog(
 
         let app_icon = LoadImageW(
             hinstance,
-            1usize as *const u16,
+            std::ptr::dangling::<u16>(),
             IMAGE_ICON,
             32,
             32,
@@ -732,11 +732,12 @@ fn run_dialog(
                     state.done = true;
                     continue;
                 }
-                if vk == b'A' as u16 && (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0 {
-                    if !state.edit_hwnd.is_null() {
-                        SendMessageW(state.edit_hwnd, EM_SETSEL, 0, -1);
-                        continue;
-                    }
+                if vk == b'A' as u16
+                    && (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0
+                    && !state.edit_hwnd.is_null()
+                {
+                    SendMessageW(state.edit_hwnd, EM_SETSEL, 0, -1);
+                    continue;
                 }
                 if vk == VK_RETURN && msg.hwnd == hwnd {
                     if state.buttons.iter().any(|b| b.id == ButtonId::Primary) {
@@ -859,13 +860,7 @@ fn lparam_xy(lparam: LPARAM) -> (i32, i32) {
     (x, y)
 }
 
-unsafe fn fill_round_rect(
-    hdc: HDC,
-    rc: &RECT,
-    radius: i32,
-    fill_color: u32,
-    border_color: u32,
-) {
+unsafe fn fill_round_rect(hdc: HDC, rc: &RECT, radius: i32, fill_color: u32, border_color: u32) {
     unsafe {
         let brush = CreateSolidBrush(fill_color);
         let pen = CreatePen(PS_SOLID, 1, border_color);
@@ -1007,93 +1002,85 @@ unsafe extern "system" fn dialog_wnd_proc(
                 let (x, y) = lparam_xy(lparam);
                 let hit = state.hit_test(x, y);
                 let was_pressed = state.pressed.take();
-                if let Some(btn_id) = hit {
-                    if was_pressed == Some(btn_id) {
-                        match btn_id {
-                            ButtonId::Primary => {
-                                if state.live_update_mode {
-                                    if let Some(info) = state.found_update.clone() {
-                                        state.spinner_active = true;
-                                        state.spinner_tick = 0;
-                                        state.base_spinner_heading =
-                                            format!("Baixando v{}", info.version);
-                                        state.heading = format!("{}...", state.base_spinner_heading);
-                                        state.subtitle =
-                                            "Baixando e verificando integridade SHA-256..."
-                                                .to_string();
-                                        state.set_edit_text(&format!(
+                if let Some(btn_id) = hit
+                    && was_pressed == Some(btn_id)
+                {
+                    match btn_id {
+                        ButtonId::Primary => {
+                            if state.live_update_mode {
+                                if let Some(info) = state.found_update.clone() {
+                                    state.spinner_active = true;
+                                    state.spinner_tick = 0;
+                                    state.base_spinner_heading =
+                                        format!("Baixando v{}", info.version);
+                                    state.heading = format!("{}...", state.base_spinner_heading);
+                                    state.subtitle =
+                                        "Baixando e verificando integridade SHA-256...".to_string();
+                                    state.set_edit_text(&format!(
                                             "Baixando atualização v{} do GitHub...\nVerificando hash SHA-256 antes de instalar.\n\nAguarde alguns segundos.",
                                             info.version
                                         ));
-                                        state.rebuild_buttons(None, false);
-                                        SetTimer(hwnd, TIMER_SPINNER, 350, None);
+                                    state.rebuild_buttons(None, false);
+                                    SetTimer(hwnd, TIMER_SPINNER, 350, None);
 
-                                        let hwnd_raw = hwnd as isize;
-                                        let slot = Arc::clone(&state.pending_apply);
-                                        std::thread::spawn(move || {
-                                            let res = updater::apply_update(&info);
-                                            if let Ok(mut guard) = slot.lock() {
-                                                *guard = Some(res);
-                                            }
-                                            PostMessageW(
-                                                hwnd_raw as HWND,
-                                                WM_DIALOG_APPLY_DONE,
-                                                0,
-                                                0,
-                                            );
-                                        });
-                                    }
-                                } else {
-                                    state.result = DialogResult::PrimaryAction;
-                                    state.done = true;
-                                }
-                            }
-                            ButtonId::Copy => {
-                                let (text, feedback) =
-                                    if let Some(sel) = get_selected_edit_text(state.edit_hwnd) {
-                                        (sel, "Seleção copiada!")
-                                    } else {
-                                        (state.default_copy_text.clone(), "Copiado!")
-                                    };
-                                if copy_to_clipboard(&text).is_ok() {
-                                    state.feedback_btn = Some(ButtonId::Copy);
-                                    state.feedback_text = Some(feedback.to_string());
-                                    SetTimer(hwnd, TIMER_FEEDBACK_RESET, 1800, None);
-                                }
-                            }
-                            ButtonId::SaveAs => {
-                                let content_to_save =
-                                    get_selected_edit_text(state.edit_hwnd)
-                                        .unwrap_or_else(|| state.full_content.clone());
-                                if let Some(path) = save_text_file_dialog(hwnd, "qrcode.txt") {
-                                    match std::fs::write(&path, content_to_save.as_bytes()) {
-                                        Ok(()) => {
-                                            let fname = path
-                                                .file_name()
-                                                .and_then(|n| n.to_str())
-                                                .unwrap_or("arquivo");
-                                            state.feedback_btn = Some(ButtonId::SaveAs);
-                                            state.feedback_text =
-                                                Some(format!("Salvo em {fname}"));
-                                            SetTimer(hwnd, TIMER_FEEDBACK_RESET, 2200, None);
+                                    let hwnd_raw = hwnd as isize;
+                                    let slot = Arc::clone(&state.pending_apply);
+                                    std::thread::spawn(move || {
+                                        let res = updater::apply_update(&info);
+                                        if let Ok(mut guard) = slot.lock() {
+                                            *guard = Some(res);
                                         }
-                                        Err(err) => {
-                                            let outcome = show_save_error_dialog(hwnd, &path, &err);
-                                            state.feedback_btn = None;
-                                            state.feedback_text = Some(if outcome.is_cfa_block {
-                                                "Bloqueado pelo Windows Defender".to_string()
-                                            } else {
-                                                "Erro ao salvar arquivo".to_string()
-                                            });
-                                            SetTimer(hwnd, TIMER_FEEDBACK_RESET, 2800, None);
-                                        }
-                                    }
+                                        PostMessageW(hwnd_raw as HWND, WM_DIALOG_APPLY_DONE, 0, 0);
+                                    });
                                 }
-                            }
-                            ButtonId::Close => {
-                                state.result = DialogResult::Closed;
+                            } else {
+                                state.result = DialogResult::PrimaryAction;
                                 state.done = true;
                             }
+                        }
+                        ButtonId::Copy => {
+                            let (text, feedback) =
+                                if let Some(sel) = get_selected_edit_text(state.edit_hwnd) {
+                                    (sel, "Seleção copiada!")
+                                } else {
+                                    (state.default_copy_text.clone(), "Copiado!")
+                                };
+                            if clipboard::copy_text(&text).is_ok() {
+                                state.feedback_btn = Some(ButtonId::Copy);
+                                state.feedback_text = Some(feedback.to_string());
+                                SetTimer(hwnd, TIMER_FEEDBACK_RESET, 1800, None);
+                            }
+                        }
+                        ButtonId::SaveAs => {
+                            let content_to_save = get_selected_edit_text(state.edit_hwnd)
+                                .unwrap_or_else(|| state.full_content.clone());
+                            if let Some(path) = save_text_file_dialog(hwnd, "qrcode.txt") {
+                                match std::fs::write(&path, content_to_save.as_bytes()) {
+                                    Ok(()) => {
+                                        let fname = path
+                                            .file_name()
+                                            .and_then(|n| n.to_str())
+                                            .unwrap_or("arquivo");
+                                        state.feedback_btn = Some(ButtonId::SaveAs);
+                                        state.feedback_text = Some(format!("Salvo em {fname}"));
+                                        SetTimer(hwnd, TIMER_FEEDBACK_RESET, 2200, None);
+                                    }
+                                    Err(err) => {
+                                        let outcome = show_save_error_dialog(hwnd, &path, &err);
+                                        state.feedback_btn = None;
+                                        state.feedback_text = Some(if outcome.is_cfa_block {
+                                            "Bloqueado pelo Windows Defender".to_string()
+                                        } else {
+                                            "Erro ao salvar arquivo".to_string()
+                                        });
+                                        SetTimer(hwnd, TIMER_FEEDBACK_RESET, 2800, None);
+                                    }
+                                }
+                            }
+                        }
+                        ButtonId::Close => {
+                            state.result = DialogResult::Closed;
+                            state.done = true;
                         }
                     }
                 }
@@ -1160,8 +1147,7 @@ unsafe extern "system" fn dialog_wnd_proc(
                         }
                         CheckOutcome::Error(err) => {
                             state.kind = DialogKind::Warning;
-                            state.heading =
-                                "Não foi possível verificar atualizações".to_string();
+                            state.heading = "Não foi possível verificar atualizações".to_string();
                             state.subtitle =
                                 "Verifique sua conexão com a internet e tente novamente"
                                     .to_string();
@@ -1189,8 +1175,7 @@ unsafe extern "system" fn dialog_wnd_proc(
                         Err(err) => {
                             state.kind = DialogKind::Warning;
                             state.heading = "Falha ao atualizar".to_string();
-                            state.subtitle =
-                                "Não foi possível concluir a atualização".to_string();
+                            state.subtitle = "Não foi possível concluir a atualização".to_string();
                             state.set_edit_text(&err);
                             state.rebuild_buttons(None, true);
                             InvalidateRect(hwnd, null(), 1);
@@ -1304,10 +1289,9 @@ unsafe extern "system" fn dialog_wnd_proc(
                     }
                 } else if let (Some(fb_id), Some(fb_text)) =
                     (state.feedback_btn, &state.feedback_text)
+                    && let Some(btn) = state.buttons.iter().find(|b| b.id == fb_id)
                 {
-                    if let Some(btn) = state.buttons.iter().find(|b| b.id == fb_id) {
-                        draw_tooltip_pill(hdc, state, client_w, btn, fb_text, true);
-                    }
+                    draw_tooltip_pill(hdc, state, client_w, btn, fb_text, true);
                 }
 
                 // 6. Mnemonic icon buttons
@@ -1371,7 +1355,7 @@ unsafe extern "system" fn dialog_wnd_proc(
                 }
 
                 SelectObject(hdc, old_font);
-                EndPaint(hwnd, &mut ps);
+                EndPaint(hwnd, &ps);
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),

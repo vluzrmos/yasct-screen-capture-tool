@@ -22,7 +22,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::capture::{self, CaptureMode};
 use crate::dialog::{DialogKind, DialogResult, show_manual_update_dialog, show_modern_dialog};
 use crate::editor;
-use crate::hotkeys::{self, HOTKEY_ID_AREA, HOTKEY_ID_FULL, HotkeyConfig};
+use crate::export;
+use crate::hotkeys::{self, HOTKEY_ID_AREA, HOTKEY_ID_FULL, HotkeyConfig, HotkeySpec};
 use crate::ocr;
 use crate::updater::{self, CURRENT_VERSION, CheckOutcome, REPO_URL, UpdateInfo};
 use crate::win_util::{create_badged_tray_icon, create_fallback_icon, open_url, to_wide};
@@ -81,7 +82,7 @@ pub fn run_tray_app() {
         let cy = GetSystemMetrics(SM_CYSMICON).max(16);
         let mut hicon = LoadImageW(
             hinstance,
-            1usize as *const u16,
+            std::ptr::dangling::<u16>(),
             IMAGE_ICON,
             cx,
             cy,
@@ -174,7 +175,7 @@ pub fn run_tray_app() {
         if let Ok(mut guard) = HOTKEY_CONFIG.lock() {
             *guard = hk_cfg;
         }
-        hotkeys::apply_hotkeys(hwnd, hk_cfg);
+        warn_about_inactive_hotkeys(hwnd, &hotkeys::apply_hotkeys(hwnd, hk_cfg));
 
         // Pre-warm hidden HUD + Direct2D GPU context (1x1 px idle) on UI thread
         editor::prewarm_hud();
@@ -183,6 +184,7 @@ pub fn run_tray_app() {
         std::thread::spawn(|| {
             let _ = editor::renderer::enumerate_system_fonts();
             let _ = ocr::is_available();
+            export::cleanup_shared_files();
         });
 
         let mut msg: MSG = std::mem::zeroed();
@@ -223,9 +225,7 @@ fn current_tray_icon_and_tip() -> (HICON, String) {
         if let Some(ver) = update_ver {
             (
                 TRAY_ICON_BADGED,
-                format!(
-                    "YASCT — Atualização v{ver} disponível!\nClique direito para atualizar"
-                ),
+                format!("YASCT — Atualização v{ver} disponível!\nClique direito para atualizar"),
             )
         } else {
             let click_desc = if PRIMARY_CLICK_FULLSCREEN.load(Ordering::SeqCst) {
@@ -366,7 +366,12 @@ unsafe fn show_context_menu(hwnd: HWND) {
                 IDM_PRIMARY_CLICK_FULL,
                 item_primary_full.as_ptr(),
             );
-            AppendMenuW(hmenu, MF_POPUP, hprimary as usize, item_primary_sub.as_ptr());
+            AppendMenuW(
+                hmenu,
+                MF_POPUP,
+                hprimary as usize,
+                item_primary_sub.as_ptr(),
+            );
         }
 
         AppendMenuW(hmenu, MF_STRING, IDM_HOTKEYS, item_hotkeys.as_ptr());
@@ -376,13 +381,23 @@ unsafe fn show_context_menu(hwnd: HWND) {
             } else {
                 MF_UNCHECKED
             };
-        AppendMenuW(hmenu, startup_flags, IDM_TOGGLE_STARTUP, item_startup.as_ptr());
+        AppendMenuW(
+            hmenu,
+            startup_flags,
+            IDM_TOGGLE_STARTUP,
+            item_startup.as_ptr(),
+        );
         AppendMenuW(hmenu, MF_SEPARATOR, 0, null());
 
         // Submenu "Atualizações"
         let hsub = CreatePopupMenu();
         if !hsub.is_null() {
-            AppendMenuW(hsub, MF_STRING, IDM_CHECK_UPDATE_NOW, item_check_now.as_ptr());
+            AppendMenuW(
+                hsub,
+                MF_STRING,
+                IDM_CHECK_UPDATE_NOW,
+                item_check_now.as_ptr(),
+            );
             let auto_flags = MF_STRING
                 | if AUTO_UPDATE_ENABLED.load(Ordering::SeqCst) {
                     MF_CHECKED
@@ -392,7 +407,12 @@ unsafe fn show_context_menu(hwnd: HWND) {
             AppendMenuW(hsub, auto_flags, IDM_TOGGLE_AUTO_UPDATE, item_auto.as_ptr());
             AppendMenuW(hmenu, MF_POPUP, hsub as usize, item_updates_sub.as_ptr());
         } else {
-            AppendMenuW(hmenu, MF_STRING, IDM_CHECK_UPDATE_NOW, item_check_now.as_ptr());
+            AppendMenuW(
+                hmenu,
+                MF_STRING,
+                IDM_CHECK_UPDATE_NOW,
+                item_check_now.as_ptr(),
+            );
         }
 
         AppendMenuW(hmenu, MF_STRING, IDM_ABOUT, item_about.as_ptr());
@@ -443,11 +463,7 @@ fn spawn_background_update_check(hwnd: HWND, force: bool) {
 }
 
 fn handle_background_update_result(hwnd: HWND) {
-    let Some(outcome) = PENDING_CHECK_OUTCOME
-        .lock()
-        .ok()
-        .and_then(|mut g| g.take())
-    else {
+    let Some(outcome) = PENDING_CHECK_OUTCOME.lock().ok().and_then(|mut g| g.take()) else {
         return;
     };
 
@@ -606,6 +622,16 @@ fn handle_toggle_auto_update(hwnd: HWND) {
     }
 }
 
+fn warn_about_inactive_hotkeys(hwnd: HWND, failed: &[HotkeySpec]) {
+    if let Some(reason) = hotkeys::describe_failed_hotkeys(failed) {
+        show_balloon(
+            hwnd,
+            "YASCT — Atalho indisponível",
+            &format!("{reason} Escolha outra combinação em Atalhos... no menu do ícone."),
+        );
+    }
+}
+
 fn handle_hotkeys_dialog(hwnd: HWND) {
     if BUSY
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -615,11 +641,11 @@ fn handle_hotkeys_dialog(hwnd: HWND) {
     }
 
     let current = HOTKEY_CONFIG.lock().map(|g| *g).unwrap_or_default();
+    // The dialog applies every change (and reports conflicts) by itself
     let updated = hotkeys::show_hotkeys_dialog(hwnd, current);
     if let Ok(mut guard) = HOTKEY_CONFIG.lock() {
         *guard = updated;
     }
-    hotkeys::apply_hotkeys(hwnd, updated);
 
     BUSY.store(false, Ordering::SeqCst);
 }
@@ -697,10 +723,9 @@ unsafe extern "system" fn tray_wnd_proc(
                     if AUTO_UPDATE_ENABLED.load(Ordering::SeqCst) {
                         spawn_background_update_check(hwnd, false);
                     }
-                } else if wparam == TIMER_UPDATE_CHECK {
-                    if AUTO_UPDATE_ENABLED.load(Ordering::SeqCst) {
-                        spawn_background_update_check(hwnd, false);
-                    }
+                } else if wparam == TIMER_UPDATE_CHECK && AUTO_UPDATE_ENABLED.load(Ordering::SeqCst)
+                {
+                    spawn_background_update_check(hwnd, false);
                 }
                 0
             }
@@ -720,7 +745,9 @@ unsafe extern "system" fn tray_wnd_proc(
             WM_COMMAND => {
                 let cmd = wparam & 0xFFFF;
                 match cmd {
-                    IDM_CAPTURE_AREA => handle_capture_action(hwnd, CaptureMode::AreaSelection, true),
+                    IDM_CAPTURE_AREA => {
+                        handle_capture_action(hwnd, CaptureMode::AreaSelection, true)
+                    }
                     IDM_CAPTURE_FULL => handle_capture_action(hwnd, CaptureMode::FullScreen, true),
                     IDM_PRIMARY_CLICK_AREA => handle_set_primary_click(hwnd, false),
                     IDM_PRIMARY_CLICK_FULL => handle_set_primary_click(hwnd, true),

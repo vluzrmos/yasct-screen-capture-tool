@@ -3,6 +3,8 @@ use std::process::Command;
 use std::ptr::{null, null_mut};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::registry::{APP_KEY, RegKey, Root};
+use crate::win_util::to_wide;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use windows_sys::Win32::Networking::WinHttp::{
@@ -15,12 +17,6 @@ use windows_sys::Win32::Networking::WinHttp::{
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
     WinHttpSetOption, WinHttpSetTimeouts,
 };
-use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
-    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
-};
-
-use crate::win_util::to_wide;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const REPO_URL: &str = "https://github.com/vluzrmos/yasct-screen-capture-tool";
@@ -34,14 +30,16 @@ const PORTABLE_ASSET_NAME: &str = "yasct-portable-x64.exe";
 const INSTALLER_ASSET_NAME: &str = "yasct-setup-x64.exe";
 const CHECKSUMS_ASSET_NAME: &str = "SHA256SUMS.txt";
 
-const REG_SUBKEY: &str = "Software\\YASCT";
 const REG_VALUE_AUTO_UPDATE: &str = "AutoUpdateCheck";
 const REG_VALUE_LAST_UPDATE_CHECK: &str = "LastUpdateCheck";
 const REG_VALUE_UPDATE_BACKOFF_UNTIL: &str = "UpdateBackoffUntil";
 const REG_VALUE_LAST_UPDATE_ETAG: &str = "LastUpdateEtag";
 const REG_VALUE_START_WITH_WINDOWS: &str = "StartWithWindows";
 const REG_VALUE_PRIMARY_CLICK_FULL: &str = "PrimaryClickFullScreen";
-const REG_RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const RUN_KEY: RegKey = RegKey::new(
+    Root::CurrentUser,
+    r"Software\Microsoft\Windows\CurrentVersion\Run",
+);
 const REG_RUN_VALUE_NAME: &str = "YASCT";
 const INTERNET_SCHEME_HTTPS: i32 = 2;
 
@@ -90,136 +88,22 @@ struct HttpResponse {
 }
 
 pub fn is_auto_update_enabled() -> bool {
-    unsafe {
-        let subkey = to_wide(REG_SUBKEY);
-        let mut hkey: HKEY = null_mut();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
-            return false;
-        }
-
-        let val_name = to_wide(REG_VALUE_AUTO_UPDATE);
-        let mut val_type: u32 = 0;
-        let mut data: u32 = 0;
-        let mut data_len: u32 = std::mem::size_of::<u32>() as u32;
-        let rc = RegQueryValueExW(
-            hkey,
-            val_name.as_ptr(),
-            null_mut(),
-            &mut val_type,
-            &mut data as *mut u32 as *mut u8,
-            &mut data_len,
-        );
-        RegCloseKey(hkey);
-
-        rc == 0 && val_type == REG_DWORD && data != 0
-    }
+    APP_KEY.read_bool(REG_VALUE_AUTO_UPDATE).unwrap_or(false)
 }
 
 pub fn set_auto_update_enabled(enabled: bool) {
-    unsafe {
-        let subkey = to_wide(REG_SUBKEY);
-        let mut hkey: HKEY = null_mut();
-        let rc = RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            subkey.as_ptr(),
-            0,
-            null(),
-            REG_OPTION_NON_VOLATILE,
-            KEY_WRITE,
-            null(),
-            &mut hkey,
-            null_mut(),
-        );
-        if rc != 0 {
-            return;
-        }
-
-        let val_name = to_wide(REG_VALUE_AUTO_UPDATE);
-        let data: u32 = if enabled { 1 } else { 0 };
-        RegSetValueExW(
-            hkey,
-            val_name.as_ptr(),
-            0,
-            REG_DWORD,
-            &data as *const u32 as *const u8,
-            std::mem::size_of::<u32>() as u32,
-        );
-        RegCloseKey(hkey);
-    }
-}
-
-fn read_reg_string(value_name: &str) -> Option<String> {
-    unsafe {
-        let subkey = to_wide(REG_SUBKEY);
-        let mut hkey: HKEY = null_mut();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
-            return None;
-        }
-        let val_w = to_wide(value_name);
-        let mut val_type: u32 = 0;
-        let mut buf = vec![0u16; 256];
-        let mut byte_len: u32 = (buf.len() * std::mem::size_of::<u16>()) as u32;
-        let rc = RegQueryValueExW(
-            hkey,
-            val_w.as_ptr(),
-            null_mut(),
-            &mut val_type,
-            buf.as_mut_ptr() as *mut u8,
-            &mut byte_len,
-        );
-        RegCloseKey(hkey);
-        if rc != 0 || val_type != REG_SZ {
-            return None;
-        }
-        let units = (byte_len as usize) / std::mem::size_of::<u16>();
-        let slice = &buf[..units.min(buf.len())];
-        let len = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
-        let s = String::from_utf16_lossy(&slice[..len]).trim().to_string();
-        if s.is_empty() { None } else { Some(s) }
-    }
-}
-
-fn write_reg_string(value_name: &str, value: &str) {
-    unsafe {
-        let subkey = to_wide(REG_SUBKEY);
-        let mut hkey: HKEY = null_mut();
-        if RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            subkey.as_ptr(),
-            0,
-            null(),
-            REG_OPTION_NON_VOLATILE,
-            KEY_WRITE,
-            null(),
-            &mut hkey,
-            null_mut(),
-        ) != 0
-        {
-            return;
-        }
-        let val_w = to_wide(value_name);
-        let data_w = to_wide(value);
-        let byte_len = (data_w.len() * std::mem::size_of::<u16>()) as u32;
-        RegSetValueExW(
-            hkey,
-            val_w.as_ptr(),
-            0,
-            REG_SZ,
-            data_w.as_ptr() as *const u8,
-            byte_len,
-        );
-        RegCloseKey(hkey);
-    }
+    APP_KEY.write_bool(REG_VALUE_AUTO_UPDATE, enabled);
 }
 
 fn read_reg_u64(value_name: &str) -> u64 {
-    read_reg_string(value_name)
+    APP_KEY
+        .read_string(value_name)
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(0)
 }
 
 fn write_reg_u64(value_name: &str, value: u64) {
-    write_reg_string(value_name, &value.to_string());
+    APP_KEY.write_string(value_name, &value.to_string());
 }
 
 fn unix_now_secs() -> u64 {
@@ -232,174 +116,50 @@ fn unix_now_secs() -> u64 {
 /// Reads whether primary left-click on the tray icon triggers Full Screen (`true`)
 /// or Area Selection (`false`, default).
 pub fn is_primary_click_fullscreen() -> bool {
-    unsafe {
-        let subkey = to_wide(REG_SUBKEY);
-        let mut hkey: HKEY = null_mut();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
-            return false;
-        }
-        let val_name = to_wide(REG_VALUE_PRIMARY_CLICK_FULL);
-        let mut val_type: u32 = 0;
-        let mut data: u32 = 0;
-        let mut data_len: u32 = std::mem::size_of::<u32>() as u32;
-        let rc = RegQueryValueExW(
-            hkey,
-            val_name.as_ptr(),
-            null_mut(),
-            &mut val_type,
-            &mut data as *mut u32 as *mut u8,
-            &mut data_len,
-        );
-        RegCloseKey(hkey);
-        rc == 0 && val_type == REG_DWORD && data != 0
-    }
+    APP_KEY
+        .read_bool(REG_VALUE_PRIMARY_CLICK_FULL)
+        .unwrap_or(false)
 }
 
 /// Persists primary left-click behavior (`false` = Area Selection, `true` = Full Screen).
 pub fn set_primary_click_fullscreen(fullscreen: bool) {
-    unsafe {
-        let subkey = to_wide(REG_SUBKEY);
-        let mut hkey: HKEY = null_mut();
-        if RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            subkey.as_ptr(),
-            0,
-            null(),
-            REG_OPTION_NON_VOLATILE,
-            KEY_WRITE,
-            null(),
-            &mut hkey,
-            null_mut(),
-        ) != 0
-        {
-            return;
-        }
-        let val_name = to_wide(REG_VALUE_PRIMARY_CLICK_FULL);
-        let data: u32 = if fullscreen { 1 } else { 0 };
-        RegSetValueExW(
-            hkey,
-            val_name.as_ptr(),
-            0,
-            REG_DWORD,
-            &data as *const u32 as *const u8,
-            std::mem::size_of::<u32>() as u32,
-        );
-        RegCloseKey(hkey);
-    }
+    APP_KEY.write_bool(REG_VALUE_PRIMARY_CLICK_FULL, fullscreen);
 }
 
 /// Initializes and returns the "Start with Windows" state.
-/// Defaults to `true` (checked) on first run, and syncs `HKCU\...\Run\YASCT`.
+///
+/// The installer stores the user's choice beforehand, so the `true` default only applies to the
+/// first run of the portable executable.
 pub fn init_start_with_windows() -> bool {
-    let pref = read_start_with_windows_pref();
-    let enabled = pref.unwrap_or(true);
+    let enabled = APP_KEY
+        .read_bool(REG_VALUE_START_WITH_WINDOWS)
+        .unwrap_or(true);
     set_start_with_windows(enabled);
     enabled
 }
 
-fn read_start_with_windows_pref() -> Option<bool> {
-    unsafe {
-        let subkey = to_wide(REG_SUBKEY);
-        let mut hkey: HKEY = null_mut();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
-            return None;
-        }
-        let val_name = to_wide(REG_VALUE_START_WITH_WINDOWS);
-        let mut val_type: u32 = 0;
-        let mut data: u32 = 0;
-        let mut data_len: u32 = std::mem::size_of::<u32>() as u32;
-        let rc = RegQueryValueExW(
-            hkey,
-            val_name.as_ptr(),
-            null_mut(),
-            &mut val_type,
-            &mut data as *mut u32 as *mut u8,
-            &mut data_len,
-        );
-        RegCloseKey(hkey);
-        if rc == 0 && val_type == REG_DWORD {
-            Some(data != 0)
-        } else {
-            None
-        }
-    }
-}
-
 /// Persists the "Start with Windows" preference and updates `HKCU\...\Run\YASCT`.
 pub fn set_start_with_windows(enabled: bool) {
-    unsafe {
-        // 1. Persist preference in HKCU\Software\YASCT\StartWithWindows
-        let subkey = to_wide(REG_SUBKEY);
-        let mut hkey: HKEY = null_mut();
-        if RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            subkey.as_ptr(),
-            0,
-            null(),
-            REG_OPTION_NON_VOLATILE,
-            KEY_WRITE,
-            null(),
-            &mut hkey,
-            null_mut(),
-        ) == 0
-        {
-            let val_name = to_wide(REG_VALUE_START_WITH_WINDOWS);
-            let data: u32 = if enabled { 1 } else { 0 };
-            RegSetValueExW(
-                hkey,
-                val_name.as_ptr(),
-                0,
-                REG_DWORD,
-                &data as *const u32 as *const u8,
-                std::mem::size_of::<u32>() as u32,
-            );
-            RegCloseKey(hkey);
-        }
-
-        // 2. Register or remove HKCU\Software\Microsoft\Windows\CurrentVersion\Run\YASCT
-        let run_subkey = to_wide(REG_RUN_SUBKEY);
-        let mut run_key: HKEY = null_mut();
-        if RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            run_subkey.as_ptr(),
-            0,
-            null(),
-            REG_OPTION_NON_VOLATILE,
-            KEY_WRITE,
-            null(),
-            &mut run_key,
-            null_mut(),
-        ) == 0
-        {
-            let run_val = to_wide(REG_RUN_VALUE_NAME);
-            if enabled {
-                if let Ok(exe) = std::env::current_exe() {
-                    let cmd = format!("\"{}\"", exe.display());
-                    let cmd_w = to_wide(&cmd);
-                    let byte_len = (cmd_w.len() * std::mem::size_of::<u16>()) as u32;
-                    RegSetValueExW(
-                        run_key,
-                        run_val.as_ptr(),
-                        0,
-                        REG_SZ,
-                        cmd_w.as_ptr() as *const u8,
-                        byte_len,
-                    );
-                }
-            } else {
-                RegDeleteValueW(run_key, run_val.as_ptr());
-            }
-            RegCloseKey(run_key);
-        }
+    APP_KEY.write_bool(REG_VALUE_START_WITH_WINDOWS, enabled);
+    if !enabled {
+        RUN_KEY.delete_value(REG_RUN_VALUE_NAME);
+    } else if let Ok(exe) = std::env::current_exe() {
+        RUN_KEY.write_string(REG_RUN_VALUE_NAME, &format!("\"{}\"", exe.display()));
     }
 }
 
-pub fn cleanup_old_portable_binary() {
-    if let Ok(exe) = std::env::current_exe() {
-        let old = append_ext(&exe, "old");
-        if old.exists() {
-            let _ = std::fs::remove_file(&old);
-        }
+/// Removes the `.old` executable left behind by a portable self-update.
+///
+/// Returns `false` while it cannot be removed. Windows refuses to delete a running executable,
+/// so right after an update this means the previous version is still shutting down.
+pub fn cleanup_old_portable_binary() -> bool {
+    std::env::current_exe().map_or(true, |exe| remove_file_if_present(&append_ext(&exe, "old")))
+}
+
+fn remove_file_if_present(path: &Path) -> bool {
+    match std::fs::remove_file(path) {
+        Ok(()) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     }
 }
 
@@ -431,7 +191,11 @@ fn parse_release_json(json_bytes: &[u8]) -> Result<UpdateInfo, String> {
     let rel: GhRelease = serde_json::from_slice(json_bytes)
         .map_err(|e| format!("Resposta inválida da API do GitHub: {e}"))?;
 
-    let version = rel.tag_name.trim().trim_start_matches(['v', 'V']).to_string();
+    let version = rel
+        .tag_name
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .to_string();
     let portable_url = rel
         .assets
         .iter()
@@ -492,20 +256,24 @@ fn compute_backoff_until(
     if let Some(secs) = retry_after.and_then(|s| s.trim().parse::<u64>().ok()) {
         return Some(now_secs.saturating_add(secs.clamp(60, 24 * 3600)));
     }
-    if let Some(reset_ts) = ratelimit_reset.and_then(|s| s.trim().parse::<u64>().ok()) {
-        if reset_ts > now_secs {
-            return Some(
-                reset_ts
-                    .saturating_add(5)
-                    .min(now_secs.saturating_add(24 * 3600)),
-            );
-        }
+    if let Some(reset_ts) = ratelimit_reset.and_then(|s| s.trim().parse::<u64>().ok())
+        && reset_ts > now_secs
+    {
+        return Some(
+            reset_ts
+                .saturating_add(5)
+                .min(now_secs.saturating_add(24 * 3600)),
+        );
     }
     Some(now_secs.saturating_add(3600))
 }
 
 pub fn extract_tag_from_redirect_location(location: &str) -> Option<String> {
-    let base = location.split(['?', '#']).next()?.trim().trim_end_matches('/');
+    let base = location
+        .split(['?', '#'])
+        .next()?
+        .trim()
+        .trim_end_matches('/');
     let (_, tag) = base.rsplit_once("/releases/tag/")?;
     if tag.is_empty() || tag.contains('/') {
         None
@@ -596,17 +364,16 @@ pub fn check_for_update(manual: bool) -> CheckOutcome {
     // Only call api.github.com when a newer version is actually available (to fetch release notes)
     let mut info = build_update_info_from_tag(&tag);
     if now >= read_reg_u64(REG_VALUE_UPDATE_BACKOFF_UNTIL) {
-        let cached_etag = read_reg_string(REG_VALUE_LAST_UPDATE_ETAG);
-        if let Ok(api_resp) = winhttp_get(GITHUB_LATEST_RELEASE_URL, cached_etag.as_deref(), true)
-        {
+        let cached_etag = APP_KEY.read_string(REG_VALUE_LAST_UPDATE_ETAG);
+        if let Ok(api_resp) = winhttp_get(GITHUB_LATEST_RELEASE_URL, cached_etag.as_deref(), true) {
             if api_resp.status == 200 {
                 if let Some(etag) = api_resp.etag {
-                    write_reg_string(REG_VALUE_LAST_UPDATE_ETAG, &etag);
+                    APP_KEY.write_string(REG_VALUE_LAST_UPDATE_ETAG, &etag);
                 }
-                if let Ok(parsed) = parse_release_json(&api_resp.body) {
-                    if is_newer_version(&parsed.tag_name, CURRENT_VERSION) {
-                        info = parsed;
-                    }
+                if let Ok(parsed) = parse_release_json(&api_resp.body)
+                    && is_newer_version(&parsed.tag_name, CURRENT_VERSION)
+                {
+                    info = parsed;
                 }
             } else if let Some(until) = compute_backoff_until(
                 now,
@@ -646,6 +413,18 @@ pub fn verify_sha256(data: &[u8], expected_hex: &str) -> bool {
     actual.eq_ignore_ascii_case(expected_hex.trim())
 }
 
+/// Checks a downloaded asset against `SHA256SUMS.txt`, rejecting assets that are not listed.
+fn verify_download(data: &[u8], sums_text: &str, asset_name: &str) -> Result<(), String> {
+    let expected = find_checksum_for_file(sums_text, asset_name).ok_or_else(|| {
+        format!("{asset_name} não consta no {CHECKSUMS_ASSET_NAME}; atualização cancelada.")
+    })?;
+    if verify_sha256(data, &expected) {
+        Ok(())
+    } else {
+        Err("Falha na verificação de integridade (SHA-256) do arquivo baixado.".into())
+    }
+}
+
 pub fn apply_update(info: &UpdateInfo) -> Result<bool, String> {
     let installed = is_installed_mode();
     let (asset_name, download_url) = if installed {
@@ -670,20 +449,19 @@ pub fn apply_update(info: &UpdateInfo) -> Result<bool, String> {
         ));
     }
 
-    if let Some(ref sums_url) = info.checksums_url {
-        let sums_resp = winhttp_get(sums_url, None, false)?;
-        if sums_resp.status == 200 {
-            let sums_text = String::from_utf8_lossy(&sums_resp.body);
-            if let Some(expected_hash) = find_checksum_for_file(&sums_text, asset_name) {
-                if !verify_sha256(&bin_resp.body, &expected_hash) {
-                    return Err(
-                        "Falha na verificação de integridade (SHA-256) do arquivo baixado."
-                            .to_string(),
-                    );
-                }
-            }
-        }
+    // Fail closed: an update that cannot be verified is never executed
+    let sums_url = info.checksums_url.as_deref().ok_or_else(|| {
+        format!("A release não contém o {CHECKSUMS_ASSET_NAME}; atualização cancelada.")
+    })?;
+    let sums_resp = winhttp_get(sums_url, None, false)?;
+    if sums_resp.status != 200 {
+        return Err(format!(
+            "Falha ao baixar o {CHECKSUMS_ASSET_NAME} (HTTP {}); atualização cancelada.",
+            sums_resp.status
+        ));
     }
+    let sums_text = String::from_utf8_lossy(&sums_resp.body);
+    verify_download(&bin_resp.body, &sums_text, asset_name)?;
 
     if installed {
         let temp_setup = std::env::temp_dir().join(format!("yasct-setup-{}.exe", info.version));
@@ -717,7 +495,9 @@ pub fn apply_update(info: &UpdateInfo) -> Result<bool, String> {
 
         if let Err(e) = std::fs::rename(&current_exe, &old_exe) {
             let _ = std::fs::remove_file(&new_exe);
-            return Err(format!("Não foi possível substituir o executável atual: {e}"));
+            return Err(format!(
+                "Não foi possível substituir o executável atual: {e}"
+            ));
         }
 
         if let Err(e) = std::fs::rename(&new_exe, &current_exe) {
@@ -932,12 +712,7 @@ fn winhttp_request(
                 }
                 let mut chunk = vec![0u8; avail as usize];
                 let mut read: u32 = 0;
-                if WinHttpReadData(
-                    h_request,
-                    chunk.as_mut_ptr() as *mut _,
-                    avail,
-                    &mut read,
-                ) == 0
+                if WinHttpReadData(h_request, chunk.as_mut_ptr() as *mut _, avail, &mut read) == 0
                     || read == 0
                 {
                     break;
@@ -999,9 +774,18 @@ mod tests {
 
         let info = parse_release_json(sample).expect("should parse release JSON");
         assert_eq!(info.version, "0.2.0");
-        assert_eq!(info.portable_url.as_deref(), Some("https://example.com/portable.exe"));
-        assert_eq!(info.installer_url.as_deref(), Some("https://example.com/setup.exe"));
-        assert_eq!(info.checksums_url.as_deref(), Some("https://example.com/SHA256SUMS.txt"));
+        assert_eq!(
+            info.portable_url.as_deref(),
+            Some("https://example.com/portable.exe")
+        );
+        assert_eq!(
+            info.installer_url.as_deref(),
+            Some("https://example.com/setup.exe")
+        );
+        assert_eq!(
+            info.checksums_url.as_deref(),
+            Some("https://example.com/SHA256SUMS.txt")
+        );
     }
 
     #[test]
@@ -1009,7 +793,11 @@ mod tests {
         let data = b"hello yasct";
         let mut hasher = Sha256::new();
         hasher.update(data);
-        let actual: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        let actual: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         assert!(verify_sha256(data, &actual));
         let sums = format!("{actual}  yasct-portable-x64.exe\n");
         assert_eq!(
@@ -1040,6 +828,39 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn rejects_downloads_that_cannot_be_verified() {
+        // SHA-256 of "abc"
+        let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let sums = format!("{hash}  {PORTABLE_ASSET_NAME}\n");
+        assert!(verify_download(b"abc", &sums, PORTABLE_ASSET_NAME).is_ok());
+        assert!(verify_download(b"abd", &sums, PORTABLE_ASSET_NAME).is_err());
+        assert!(verify_download(b"abc", &sums, INSTALLER_ASSET_NAME).is_err());
+        assert!(verify_download(b"abc", "", PORTABLE_ASSET_NAME).is_err());
+    }
+
+    #[test]
+    fn running_executable_cannot_be_removed_until_it_exits() {
+        let dir = std::env::temp_dir().join(format!("yasct-test-old-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("app.exe.old");
+        assert!(remove_file_if_present(&exe), "missing file counts as clean");
+
+        let system32 = PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32");
+        std::fs::copy(system32.join("PING.EXE"), &exe).unwrap();
+        let mut child = Command::new(&exe)
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let removed_while_running = remove_file_if_present(&exe);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!removed_while_running);
+        assert!(remove_file_if_present(&exe));
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     #[test]
@@ -1098,9 +919,6 @@ mod tests {
             compute_backoff_until(1000, 403, None, Some("1500")),
             Some(1505)
         );
-        assert_eq!(
-            compute_backoff_until(1000, 403, None, None),
-            Some(4600)
-        );
+        assert_eq!(compute_backoff_until(1000, 403, None, None), Some(4600));
     }
 }

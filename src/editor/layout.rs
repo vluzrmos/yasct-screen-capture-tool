@@ -54,10 +54,7 @@ impl FontDropdownLayout {
         if max_scroll == 0 {
             return 0;
         }
-        let thumb_h = self
-            .scrollbar_thumb
-            .map(|t| t.height())
-            .unwrap_or(20.0);
+        let thumb_h = self.scrollbar_thumb.map(|t| t.height()).unwrap_or(20.0);
         let usable = (track.height() - thumb_h).max(1.0);
         let ratio = ((y - track.top - thumb_h * 0.5) / usable).clamp(0.0, 1.0);
         (ratio * max_scroll as f32).round() as usize
@@ -92,7 +89,7 @@ pub fn compute_font_dropdown(
     const SCROLLBAR_W: f32 = 14.0;
 
     let total_filtered = filtered_indices.len();
-    let visible_count = total_filtered.min(MAX_VISIBLE).max(1);
+    let visible_count = total_filtered.clamp(1, MAX_VISIBLE);
     let max_scroll = total_filtered.saturating_sub(visible_count);
     let scroll = scroll_offset.min(max_scroll);
 
@@ -294,14 +291,38 @@ pub fn compute_layout(
 ) -> EditorLayout {
     // 1. Tools bar (vertical strip on the RIGHT side of selection)
     let mut tool_items: Vec<(ToolButtonId, &str)> = vec![
-        (ToolButtonId::Tool(ToolKind::Select), ToolKind::Select.tooltip(false)),
-        (ToolButtonId::Tool(ToolKind::Rect), ToolKind::Rect.tooltip(fills.rect)),
-        (ToolButtonId::Tool(ToolKind::Arrow), ToolKind::Arrow.tooltip(false)),
-        (ToolButtonId::Tool(ToolKind::Circle), ToolKind::Circle.tooltip(fills.circle)),
-        (ToolButtonId::Tool(ToolKind::Ellipse), ToolKind::Ellipse.tooltip(fills.ellipse)),
-        (ToolButtonId::Tool(ToolKind::Star), ToolKind::Star.tooltip(fills.star)),
-        (ToolButtonId::Tool(ToolKind::Heart), ToolKind::Heart.tooltip(fills.heart)),
-        (ToolButtonId::Tool(ToolKind::Text), ToolKind::Text.tooltip(false)),
+        (
+            ToolButtonId::Tool(ToolKind::Select),
+            ToolKind::Select.tooltip(false),
+        ),
+        (
+            ToolButtonId::Tool(ToolKind::Rect),
+            ToolKind::Rect.tooltip(fills.rect),
+        ),
+        (
+            ToolButtonId::Tool(ToolKind::Arrow),
+            ToolKind::Arrow.tooltip(false),
+        ),
+        (
+            ToolButtonId::Tool(ToolKind::Circle),
+            ToolKind::Circle.tooltip(fills.circle),
+        ),
+        (
+            ToolButtonId::Tool(ToolKind::Ellipse),
+            ToolKind::Ellipse.tooltip(fills.ellipse),
+        ),
+        (
+            ToolButtonId::Tool(ToolKind::Star),
+            ToolKind::Star.tooltip(fills.star),
+        ),
+        (
+            ToolButtonId::Tool(ToolKind::Heart),
+            ToolKind::Heart.tooltip(fills.heart),
+        ),
+        (
+            ToolButtonId::Tool(ToolKind::Text),
+            ToolKind::Text.tooltip(false),
+        ),
         (ToolButtonId::QrCode, "Ler QR Code"),
     ];
     if ocr_available {
@@ -314,18 +335,23 @@ pub fn compute_layout(
         + (tool_items.len().saturating_sub(1) as f32) * BTN_GAP;
 
     let outside_tools_left = selection.right + OUTER_GAP;
-    let (tools_left, tools_inside) = if outside_tools_left + tools_w <= monitor.right - EDGE_MARGIN {
+    let (tools_left, tools_inside) = if outside_tools_left + tools_w <= monitor.right - EDGE_MARGIN
+    {
         (outside_tools_left, false)
     } else {
         (
-            (selection.right - tools_w - INNER_GAP)
-                .clamp(monitor.left + EDGE_MARGIN, monitor.right - tools_w - EDGE_MARGIN),
+            (selection.right - tools_w - INNER_GAP).clamp(
+                monitor.left + EDGE_MARGIN,
+                monitor.right - tools_w - EDGE_MARGIN,
+            ),
             true,
         )
     };
 
     let max_tools_top = (monitor.bottom - tools_h - EDGE_MARGIN).max(monitor.top + EDGE_MARGIN);
-    let tools_top = selection.top.clamp(monitor.top + EDGE_MARGIN, max_tools_top);
+    let tools_top = selection
+        .top
+        .clamp(monitor.top + EDGE_MARGIN, max_tools_top);
     let tools_panel = RectF {
         left: tools_left,
         top: tools_top,
@@ -354,10 +380,26 @@ pub fn compute_layout(
     let action_items: Vec<(ActionButtonId, String, f32)> = vec![
         (ActionButtonId::Undo, "Desfazer (Ctrl+Z)".into(), BTN_SIZE),
         (ActionButtonId::Redo, "Refazer (Ctrl+Y)".into(), BTN_SIZE),
-        (ActionButtonId::ClearAll, "Limpar todas as marcações".into(), BTN_SIZE),
-        (ActionButtonId::Copy, "Copiar imagem (Ctrl+C)".into(), BTN_SIZE),
-        (ActionButtonId::Save, "Salvar como arquivo (Ctrl+S)".into(), BTN_SIZE),
-        (ActionButtonId::Share, "Compartilhar (Windows)".into(), BTN_SIZE),
+        (
+            ActionButtonId::ClearAll,
+            "Limpar todas as marcações".into(),
+            BTN_SIZE,
+        ),
+        (
+            ActionButtonId::Copy,
+            "Copiar imagem (Ctrl+C)".into(),
+            BTN_SIZE,
+        ),
+        (
+            ActionButtonId::Save,
+            "Salvar como arquivo (Ctrl+S)".into(),
+            BTN_SIZE,
+        ),
+        (
+            ActionButtonId::Share,
+            "Compartilhar (Windows)".into(),
+            BTN_SIZE,
+        ),
         (
             ActionButtonId::Minimize,
             "Minimizar para a barra de tarefas".into(),
@@ -377,8 +419,10 @@ pub fn compute_layout(
             (outside_actions_top, false)
         } else {
             (
-                (selection.bottom - actions_h - INNER_GAP)
-                    .clamp(monitor.top + EDGE_MARGIN, monitor.bottom - actions_h - EDGE_MARGIN),
+                (selection.bottom - actions_h - INNER_GAP).clamp(
+                    monitor.top + EDGE_MARGIN,
+                    monitor.bottom - actions_h - EDGE_MARGIN,
+                ),
                 true,
             )
         };
@@ -388,7 +432,8 @@ pub fn compute_layout(
     } else {
         selection.right
     };
-    let max_actions_left = (monitor.right - actions_w - EDGE_MARGIN).max(monitor.left + EDGE_MARGIN);
+    let max_actions_left =
+        (monitor.right - actions_w - EDGE_MARGIN).max(monitor.left + EDGE_MARGIN);
     let actions_left =
         (preferred_right - actions_w).clamp(monitor.left + EDGE_MARGIN, max_actions_left);
 
@@ -471,8 +516,10 @@ pub fn compute_layout(
         let bar_top = if outside_top >= monitor.top + EDGE_MARGIN {
             outside_top
         } else {
-            (selection.top + INNER_GAP)
-                .clamp(monitor.top + EDGE_MARGIN, monitor.bottom - bar_h - EDGE_MARGIN)
+            (selection.top + INNER_GAP).clamp(
+                monitor.top + EDGE_MARGIN,
+                monitor.bottom - bar_h - EDGE_MARGIN,
+            )
         };
         let max_left = (monitor.right - bar_w - EDGE_MARGIN).max(monitor.left + EDGE_MARGIN);
         let bar_left = selection.left.clamp(monitor.left + EDGE_MARGIN, max_left);
@@ -670,8 +717,18 @@ mod tests {
         assert!(layout.tools_panel.left > sel.right);
         assert!(!layout.actions_inside);
         assert!(layout.actions_panel.top > sel.bottom);
-        assert!(layout.tool_buttons.iter().any(|b| b.id == ToolButtonId::Ocr));
-        assert!(layout.action_buttons.iter().any(|b| b.id == ActionButtonId::ClearAll));
+        assert!(
+            layout
+                .tool_buttons
+                .iter()
+                .any(|b| b.id == ToolButtonId::Ocr)
+        );
+        assert!(
+            layout
+                .action_buttons
+                .iter()
+                .any(|b| b.id == ActionButtonId::ClearAll)
+        );
     }
 
     #[test]
@@ -695,7 +752,12 @@ mod tests {
         assert!(layout.actions_inside);
         assert!(layout.actions_panel.bottom <= monitor.bottom);
         assert!(layout.actions_panel.right < layout.tools_panel.left);
-        assert!(!layout.tool_buttons.iter().any(|b| b.id == ToolButtonId::Ocr));
+        assert!(
+            !layout
+                .tool_buttons
+                .iter()
+                .any(|b| b.id == ToolButtonId::Ocr)
+        );
     }
 
     #[test]
@@ -771,8 +833,18 @@ mod tests {
         let layout = compute_layout(sel, monitor, ToolKind::Select, fills, true, true, 100);
         assert!(layout.style_panel.is_some());
         assert!(layout.font_dropdown_btn_rect.is_some());
-        assert!(layout.tool_buttons.iter().any(|b| b.id == ToolButtonId::Tool(ToolKind::Star)));
-        assert!(layout.tool_buttons.iter().any(|b| b.id == ToolButtonId::Tool(ToolKind::Heart)));
+        assert!(
+            layout
+                .tool_buttons
+                .iter()
+                .any(|b| b.id == ToolButtonId::Tool(ToolKind::Star))
+        );
+        assert!(
+            layout
+                .tool_buttons
+                .iter()
+                .any(|b| b.id == ToolButtonId::Tool(ToolKind::Heart))
+        );
     }
 
     #[test]
@@ -793,10 +865,30 @@ mod tests {
 
         // Test tiny selections in top-right, middle-right, and bottom-right corners
         let cases = [
-            RectF { left: 1840.0, top: 20.0, right: 1915.0, bottom: 80.0 },
-            RectF { left: 1820.0, top: 450.0, right: 1910.0, bottom: 510.0 },
-            RectF { left: 1840.0, top: 1000.0, right: 1915.0, bottom: 1070.0 },
-            RectF { left: 900.0, top: 500.0, right: 940.0, bottom: 540.0 },
+            RectF {
+                left: 1840.0,
+                top: 20.0,
+                right: 1915.0,
+                bottom: 80.0,
+            },
+            RectF {
+                left: 1820.0,
+                top: 450.0,
+                right: 1910.0,
+                bottom: 510.0,
+            },
+            RectF {
+                left: 1840.0,
+                top: 1000.0,
+                right: 1915.0,
+                bottom: 1070.0,
+            },
+            RectF {
+                left: 900.0,
+                top: 500.0,
+                right: 940.0,
+                bottom: 540.0,
+            },
         ];
         for sel in cases {
             let layout = compute_layout(sel, monitor, ToolKind::Rect, fills, false, true, 100);

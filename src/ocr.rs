@@ -38,12 +38,12 @@ fn query_available_languages() -> Vec<OcrLanguageInfo> {
 
     let mut all_tags = Vec::new();
     for i in 0..size {
-        if let Ok(lang) = list.GetAt(i) {
-            if let Ok(tag) = lang.LanguageTag() {
-                let tag_str = tag.to_string();
-                if !tag_str.is_empty() {
-                    all_tags.push(tag_str);
-                }
+        if let Ok(lang) = list.GetAt(i)
+            && let Ok(tag) = lang.LanguageTag()
+        {
+            let tag_str = tag.to_string();
+            if !tag_str.is_empty() {
+                all_tags.push(tag_str);
             }
         }
     }
@@ -130,23 +130,23 @@ pub fn recognize_bgra(
     let count = lines.Size().unwrap_or(0);
     let mut words = Vec::new();
     for i in 0..count {
-        if let Ok(line) = lines.GetAt(i) {
-            if let Ok(line_words) = line.Words() {
-                let wc = line_words.Size().unwrap_or(0);
-                for j in 0..wc {
-                    if let Ok(word) = line_words.GetAt(j) {
-                        if let (Ok(txt), Ok(rect)) = (word.Text(), word.BoundingRect()) {
-                            let s = txt.to_string();
-                            if !s.trim().is_empty() {
-                                words.push(OcrWordBox {
-                                    text: s,
-                                    x: rect.X,
-                                    y: rect.Y,
-                                    width: rect.Width,
-                                    height: rect.Height,
-                                });
-                            }
-                        }
+        if let Ok(line) = lines.GetAt(i)
+            && let Ok(line_words) = line.Words()
+        {
+            let wc = line_words.Size().unwrap_or(0);
+            for j in 0..wc {
+                if let Ok(word) = line_words.GetAt(j)
+                    && let (Ok(txt), Ok(rect)) = (word.Text(), word.BoundingRect())
+                {
+                    let s = txt.to_string();
+                    if !s.trim().is_empty() {
+                        words.push(OcrWordBox {
+                            text: s,
+                            x: rect.X,
+                            y: rect.Y,
+                            width: rect.Width,
+                            height: rect.Height,
+                        });
                     }
                 }
             }
@@ -206,21 +206,18 @@ pub fn reconstruct_structured_text(words: &[OcrWordBox]) -> String {
     let mut rows: Vec<(f32, Vec<&OcrWordBox>)> = Vec::new();
     for w in sorted {
         let cy = w.y + w.height * 0.5;
-        if let Some((row_cy, row_words)) = rows.last_mut() {
-            if (cy - *row_cy).abs() <= row_tol {
-                let n = row_words.len() as f32;
-                *row_cy = (*row_cy * n + cy) / (n + 1.0);
-                row_words.push(w);
-                continue;
-            }
+        if let Some((row_cy, row_words)) = rows.last_mut()
+            && (cy - *row_cy).abs() <= row_tol
+        {
+            let n = row_words.len() as f32;
+            *row_cy = (*row_cy * n + cy) / (n + 1.0);
+            row_words.push(w);
+            continue;
         }
         rows.push((cy, vec![w]));
     }
 
-    let min_x = words
-        .iter()
-        .map(|w| w.x)
-        .fold(f32::INFINITY, f32::min);
+    let min_x = words.iter().map(|w| w.x).fold(f32::INFINITY, f32::min);
 
     let mut out_lines: Vec<String> = Vec::with_capacity(rows.len());
     let mut prev_cy: Option<f32> = None;
@@ -229,10 +226,10 @@ pub fn reconstruct_structured_text(words: &[OcrWordBox]) -> String {
         row_words.sort_by(|a, b| a.x.total_cmp(&b.x));
 
         // Preserve empty line when there is a large vertical paragraph gap
-        if let Some(pcy) = prev_cy {
-            if row_cy - pcy > med_h * 1.9 {
-                out_lines.push(String::new());
-            }
+        if let Some(pcy) = prev_cy
+            && row_cy - pcy > med_h * 1.9
+        {
+            out_lines.push(String::new());
         }
         prev_cy = Some(row_cy);
 
@@ -413,7 +410,8 @@ mod tests {
         });
 
         // Zooming the viewport must NOT affect 1:1 exported output or OCR
-        doc.viewport.zoom_at(PointF { x: 200.0, y: 70.0 }, doc.selection, 3.0);
+        doc.viewport
+            .zoom_at(PointF { x: 200.0, y: 70.0 }, doc.selection, 3.0);
 
         let (bgra, out_w, out_h) =
             render_final_bgra(&screen, &doc).expect("render_final_bgra should succeed");
@@ -433,12 +431,48 @@ mod tests {
     fn reconstructs_tabular_columns_and_indentation() {
         // Simulated 2-row, 3-column table with char width = 10px, row height = 16px
         let words = vec![
-            OcrWordBox { text: "Item".into(), x: 20.0, y: 10.0, width: 40.0, height: 16.0 },
-            OcrWordBox { text: "Qtd".into(), x: 160.0, y: 11.0, width: 30.0, height: 16.0 },
-            OcrWordBox { text: "Valor".into(), x: 260.0, y: 10.0, width: 50.0, height: 16.0 },
-            OcrWordBox { text: "Cafe".into(), x: 20.0, y: 34.0, width: 40.0, height: 16.0 },
-            OcrWordBox { text: "2".into(), x: 160.0, y: 35.0, width: 10.0, height: 16.0 },
-            OcrWordBox { text: "R$18,00".into(), x: 260.0, y: 34.0, width: 70.0, height: 16.0 },
+            OcrWordBox {
+                text: "Item".into(),
+                x: 20.0,
+                y: 10.0,
+                width: 40.0,
+                height: 16.0,
+            },
+            OcrWordBox {
+                text: "Qtd".into(),
+                x: 160.0,
+                y: 11.0,
+                width: 30.0,
+                height: 16.0,
+            },
+            OcrWordBox {
+                text: "Valor".into(),
+                x: 260.0,
+                y: 10.0,
+                width: 50.0,
+                height: 16.0,
+            },
+            OcrWordBox {
+                text: "Cafe".into(),
+                x: 20.0,
+                y: 34.0,
+                width: 40.0,
+                height: 16.0,
+            },
+            OcrWordBox {
+                text: "2".into(),
+                x: 160.0,
+                y: 35.0,
+                width: 10.0,
+                height: 16.0,
+            },
+            OcrWordBox {
+                text: "R$18,00".into(),
+                x: 260.0,
+                y: 34.0,
+                width: 70.0,
+                height: 16.0,
+            },
         ];
         let text = reconstruct_structured_text(&words);
         let lines: Vec<&str> = text.lines().collect();

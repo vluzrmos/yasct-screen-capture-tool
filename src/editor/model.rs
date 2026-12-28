@@ -239,11 +239,7 @@ impl ResizeHandle {
             || ((pt.x - rect.right).abs() <= tol && in_y)
             || ((pt.y - rect.top).abs() <= tol && in_x)
             || ((pt.y - rect.bottom).abs() <= tol && in_x);
-        if on_edge {
-            Some(BorderHit::Move)
-        } else {
-            None
-        }
+        if on_edge { Some(BorderHit::Move) } else { None }
     }
 
     #[cfg(test)]
@@ -530,11 +526,25 @@ fn point_to_segment_dist(p: PointF, a: PointF, b: PointF) -> f32 {
 #[derive(Debug, Clone)]
 pub enum HistoryEntry {
     AddAnnotation(Annotation),
-    MoveAnnotation { index: usize, dx: f32, dy: f32 },
-    ReplaceAnnotation { index: usize, prev: Annotation, next: Annotation },
-    RemoveAnnotation { index: usize, annotation: Annotation },
+    MoveAnnotation {
+        index: usize,
+        dx: f32,
+        dy: f32,
+    },
+    ReplaceAnnotation {
+        index: usize,
+        prev: Annotation,
+        next: Annotation,
+    },
+    RemoveAnnotation {
+        index: usize,
+        annotation: Annotation,
+    },
     ClearAll(Vec<Annotation>),
-    ChangeSelection { prev: RectF, next: RectF },
+    ChangeSelection {
+        prev: RectF,
+        next: RectF,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -691,12 +701,9 @@ impl EditorDocument {
     }
 
     pub fn hit_test_topmost(&self, img_pt: PointF, tolerance: f32) -> Option<usize> {
-        for i in (0..self.annotations.len()).rev() {
-            if self.annotations[i].hit_test(img_pt, tolerance) {
-                return Some(i);
-            }
-        }
-        None
+        (0..self.annotations.len())
+            .rev()
+            .find(|&i| self.annotations[i].hit_test(img_pt, tolerance))
     }
 
     pub fn push_annotation(&mut self, ann: Annotation) {
@@ -720,11 +727,8 @@ impl EditorDocument {
     pub fn commit_replace(&mut self, index: usize, prev: Annotation, next: Annotation) {
         if index < self.annotations.len() && prev != next {
             self.annotations[index] = next.clone();
-            self.undo_stack.push(HistoryEntry::ReplaceAnnotation {
-                index,
-                prev,
-                next,
-            });
+            self.undo_stack
+                .push(HistoryEntry::ReplaceAnnotation { index, prev, next });
             self.redo_stack.clear();
         }
     }
@@ -927,14 +931,23 @@ mod tests {
         });
 
         // Hit-test topmost rect and move it
-        assert_eq!(doc.hit_test_topmost(PointF { x: 150.0, y: 150.0 }, 6.0), Some(0));
+        assert_eq!(
+            doc.hit_test_topmost(PointF { x: 150.0, y: 150.0 }, 6.0),
+            Some(0)
+        );
         doc.annotations[0].translate(50.0, 25.0);
         doc.commit_move(0, 50.0, 25.0);
-        assert_eq!(doc.hit_test_topmost(PointF { x: 200.0, y: 175.0 }, 6.0), Some(0));
+        assert_eq!(
+            doc.hit_test_topmost(PointF { x: 200.0, y: 175.0 }, 6.0),
+            Some(0)
+        );
 
         // Undo move restores original position
         assert!(doc.undo());
-        assert_eq!(doc.hit_test_topmost(PointF { x: 150.0, y: 150.0 }, 6.0), Some(0));
+        assert_eq!(
+            doc.hit_test_topmost(PointF { x: 150.0, y: 150.0 }, 6.0),
+            Some(0)
+        );
 
         // Remove selected annotation
         doc.selected_annotation = Some(0);
@@ -981,7 +994,9 @@ mod tests {
         let handle = ResizeHandle::hit_test(bb, PointF { x: 300.0, y: 160.0 }, 8.0);
         assert_eq!(handle, Some(ResizeHandle::BottomRight));
 
-        let resized_rect = handle.unwrap().apply_to_rect(bb, 80.0, 40.0, 30.0, 24.0, false);
+        let resized_rect = handle
+            .unwrap()
+            .apply_to_rect(bb, 80.0, 40.0, 30.0, 24.0, false);
         let mut next_text = text_ann.clone();
         next_text.resize_from(&text_ann, resized_rect);
         doc.commit_replace(0, text_ann.clone(), next_text);
@@ -989,7 +1004,9 @@ mod tests {
         assert_eq!(doc.annotations[0].bounding_box().height(), 100.0);
 
         // Shift proportional resize preserves aspect ratio (200:60)
-        let prop_rect = handle.unwrap().apply_to_rect(bb, 100.0, 10.0, 30.0, 24.0, true);
+        let prop_rect = handle
+            .unwrap()
+            .apply_to_rect(bb, 100.0, 10.0, 30.0, 24.0, true);
         let orig_ratio = bb.width() / bb.height();
         let prop_ratio = prop_rect.width() / prop_rect.height();
         assert!((orig_ratio - prop_ratio).abs() < 1e-3);
@@ -1113,12 +1130,28 @@ mod tests {
         };
         let mut doc = EditorDocument::new(1920.0, 1080.0, full);
         // Grab midpoint handle on right border of full-screen capture -> Resize(Right)
-        let h = ResizeHandle::hit_test(doc.selection, PointF { x: 1918.0, y: 540.0 }, 8.0);
+        let h = ResizeHandle::hit_test(
+            doc.selection,
+            PointF {
+                x: 1918.0,
+                y: 540.0,
+            },
+            8.0,
+        );
         assert_eq!(h, Some(ResizeHandle::Right));
         // Grabbing edge between midpoint and corner -> Move!
-        let edge_hit = ResizeHandle::hit_test_border(doc.selection, PointF { x: 1918.0, y: 200.0 }, 8.0);
+        let edge_hit = ResizeHandle::hit_test_border(
+            doc.selection,
+            PointF {
+                x: 1918.0,
+                y: 200.0,
+            },
+            8.0,
+        );
         assert_eq!(edge_hit, Some(BorderHit::Move));
-        let trimmed = h.unwrap().apply_to_rect(full, -400.0, 0.0, 24.0, 24.0, false);
+        let trimmed = h
+            .unwrap()
+            .apply_to_rect(full, -400.0, 0.0, 24.0, 24.0, false);
         doc.commit_selection_resize(full, trimmed);
         assert_eq!(doc.selection.right, 1520.0);
         assert!(doc.undo());

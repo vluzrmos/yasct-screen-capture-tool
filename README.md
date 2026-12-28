@@ -6,7 +6,7 @@
 
 **Ferramenta de captura de tela rápida, leve e 100% offline em Rust puro para a bandeja do sistema do Windows.**
 
-Escrita em Rust nativo com **Win32 + Direct2D + DirectWrite + WIC + WinRT** (~819 KB de executável, baixíssimo uso de RAM, zero dependências externas).
+Escrita em Rust nativo com **Win32 + Direct2D + DirectWrite + WIC + WinRT** (~900 KB de executável, baixíssimo uso de RAM, zero dependências externas).
 
 <br />
 
@@ -54,6 +54,7 @@ Escrita em Rust nativo com **Win32 + Direct2D + DirectWrite + WIC + WinRT** (~81
   - **Dropdown rolável** (scroll do mouse ou barra de rolagem clicável/arrastável) exibindo o **nome da fonte** ao lado da prévia **`Lorem ipsum`** renderizada na própria fonte.
   - **Filtro instantâneo por digitação:** com a lista aberta, basta digitar qualquer trecho do nome da fonte para filtrar.
   - **Prévia ao vivo sobre a imagem:** passar o mouse sobre cada fonte na lista atualiza o texto sobre a captura em tempo real antes mesmo de clicar.
+  - **Edição completa:** cursor móvel (setas, `Home`/`End`, `Ctrl+←`/`Ctrl+→` ou clique no texto), colar com `Ctrl+V` e emojis coloridos (`Win+.`).
   - Suporte a **tamanho**, **negrito**, **itálico**, **cor** e **esticamento vetorial (estilo SVG)** pelas bordas/cantos (`Shift` mantém a proporção).
 - **Zoom (`25%` a `800%`) e Pan sem alterar o resultado final:**
   - Role o **scroll do mouse** (ou `+` / `-` / `Ctrl+0`) para aproximar/afastar mantendo o ponto sob o cursor fixo; segure **`Espaço + arrastar`** ou o **botão do meio** para mover.
@@ -79,7 +80,7 @@ Escrita em Rust nativo com **Win32 + Direct2D + DirectWrite + WIC + WinRT** (~81
   - **Preservação de estrutura e colunas:** reconstrói automaticamente o alinhamento horizontal de tabelas, colunas e indentação a partir das coordenadas (`BoundingRect`) de cada palavra retornada pelo motor, exibido em fonte monoespaçada (`Consolas`) com rolagem horizontal.
 - **Atualizações pelo GitHub Releases (opcional):**
   - Desativada por padrão (mantém o app **100% offline** até você optar por verificar).
-  - Suporte a verificação manual ou automática a cada 12 horas via redirecionamento `releases/latest` (sem consumir cota da API do GitHub, com persistência de horário/ETag e backoff automático em caso de rate-limit), bolinha laranja no ícone da bandeja e validação de integridade **`SHA-256`** contra `SHA256SUMS.txt`.
+  - Suporte a verificação manual ou automática a cada 12 horas via redirecionamento `releases/latest` (sem consumir cota da API do GitHub, com persistência de horário/ETag e backoff automático em caso de rate-limit), bolinha laranja no ícone da bandeja e validação obrigatória de integridade **`SHA-256`** contra `SHA256SUMS.txt` (sem ela, a atualização é cancelada).
 
 ---
 
@@ -150,7 +151,7 @@ Para resolver, escolha uma das opções:
 Requisitos: [Rust](https://rustup.rs/) (toolchain `x86_64-pc-windows-msvc`) no Windows 10 ou Windows 11.
 
 ```powershell
-# Compilar executável otimizado (~819 KB)
+# Compilar executável otimizado (~900 KB)
 cargo build --release
 ```
 
@@ -162,16 +163,20 @@ target\release\yasct.exe
 
 ## Testes
 
-O projeto possui **29 testes automatizados** cobrindo transformações de zoom/pan, camada vetorial (hit-test, mover, redimensionar marcações e a própria área de captura com e sem `Shift`, remover individualmente, limpar tudo, desfazer/refazer), layout inteligente sem sobreposição das barras, filtro e scrollbar do dropdown de fontes, renderização offscreen `1:1` bit-a-bit exata (Estrela, Coração, Seta e Texto), decodificação de QR Code, OCR offline ponta a ponta com reconstrução de tabelas/colunas (`Windows.Media.Ocr`), validação de atalhos globais, diagnóstico de bloqueio por Acesso Controlado a Pastas ao salvar e atualizador (`semver`, redirect `releases/latest`, agendamento/backoff e `SHA-256`):
+O projeto possui **47 testes automatizados** cobrindo transformações de zoom/pan, camada vetorial (hit-test, mover, redimensionar marcações e a própria área de captura com e sem `Shift`, remover individualmente, limpar tudo, desfazer/refazer), layout inteligente sem sobreposição das barras, filtro e scrollbar do dropdown de fontes, renderização offscreen `1:1` bit-a-bit exata (Estrela, Coração, Seta e Texto), decodificação de QR Code, OCR offline ponta a ponta com reconstrução de tabelas/colunas (`Windows.Media.Ocr`), validação de atalhos globais, diagnóstico de bloqueio por Acesso Controlado a Pastas ao salvar e atualizador (`semver`, redirect `releases/latest`, agendamento/backoff e `SHA-256`):
 
 ```powershell
 cargo test
+cargo clippy --all-targets -- -D warnings
 ```
+
+Os dois comandos também rodam no GitHub Actions a cada push na `main` e em cada pull request.
 
 ## Estrutura do projeto
 
 ```text
 ├── .github/workflows/
+│   ├── ci.yml               # Clippy, testes e validação do instalador em push/PR
 │   └── release.yml          # Build automático do portátil, instalador e GitHub Release
 ├── installer/
 │   └── setup.iss            # Script Inno Setup do instalador Windows
@@ -189,16 +194,20 @@ cargo test
 │   │   ├── mod.rs           # Overlay interativo, eventos de mouse/teclado e estado do editor
 │   │   ├── model.rs         # Camada vetorial, zoom/pan, handles, Shift-proporção e histórico
 │   │   ├── layout.rs        # Posicionamento inteligente das barras e dropdown de fontes
+│   │   ├── text_edit.rs     # Texto em edição: cursor, emojis, palavras e linhas
 │   │   ├── icons.rs         # Ícones mnemônicos vetoriais em Direct2D
 │   │   └── renderer.rs      # Pipeline unificado Direct2D + DirectWrite + WIC offscreen 1:1
+│   ├── clipboard.rs         # Área de transferência (copiar/colar com nova tentativa se ocupada)
+│   ├── registry.rs          # Leitura e escrita de configurações no Registro do Windows
 │   ├── export.rs            # Copiar (CF_DIB + PNG), Salvar como e Share Sheet nativo WinRT
 │   ├── hotkeys.rs           # Atalhos globais (validação de conflitos Windows/apps + diálogo)
 │   ├── qr.rs                # Decodificação de QR Code (rqrr), parser Link/Wi-Fi/Texto
 │   ├── ocr.rs               # OCR offline nativo via Windows.Media.Ocr (pt-BR / en-US)
 │   ├── dialog.rs            # Janela moderna Windows 11 Dark/Fluent com tooltips
 │   ├── updater.rs           # Verificador/instalador via GitHub Releases + WinHTTP + SHA-256
-│   └── win_util.rs          # Utilitários Win32 (clipboard, ChooseColorW, diálogos, ícones)
+│   └── win_util.rs          # Utilitários Win32 (ChooseColorW, diálogos, ícones)
 ├── app.manifest             # Manifesto Common-Controls v6 + PerMonitorV2
 ├── build.rs                 # Incorporação do ícone, manifesto e metadados de build
+├── Cargo.lock               # Versões exatas das dependências (builds reproduzíveis)
 └── Cargo.toml               # Dependências e perfil release otimizado para tamanho
 ```

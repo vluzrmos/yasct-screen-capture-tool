@@ -8,21 +8,18 @@ use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DT_CENTER, DT_LEFT, DT_SINGLELINE,
-    DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FillRect, GetMonitorInfoW, HBRUSH, HDC, HFONT,
-    HGDIOBJ, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, PAINTSTRUCT,
-    PS_SOLID, RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DT_CENTER, DT_LEFT, DT_NOPREFIX,
+    DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FillRect, GetMonitorInfoW,
+    HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromPoint, PAINTSTRUCT, PS_SOLID, RoundRect, SelectObject, SetBkMode, SetTextColor,
+    TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE,
-    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
-    RegSetValueExW,
-};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
-    UnregisterHotKey, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F1, VK_F4, VK_F12,
+    GetKeyNameTextW, GetKeyState, GetKeyboardLayout, HKL, MAPVK_VK_TO_VSC_EX, MOD_ALT, MOD_CONTROL,
+    MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, MapVirtualKeyExW, RegisterHotKey, ToUnicodeEx,
+    UnregisterHotKey, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F1, VK_F4, VK_F24,
     VK_LEFT, VK_LWIN, VK_MENU, VK_PAUSE, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SNAPSHOT,
     VK_SPACE, VK_TAB, VK_UP,
 };
@@ -31,17 +28,17 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWLP_USERDATA, GetClientRect, GetCursorPos, GetMessageW, GetWindowLongPtrW, IDC_ARROW,
     IDC_HAND, LoadCursorW, MSG, PM_NOREMOVE, PeekMessageW, RegisterClassExW, SW_SHOW, SetCursor,
     SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage, WM_CLOSE, WM_ERASEBKGND,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SYSKEYDOWN, WNDCLASSEXW,
-    WS_CAPTION, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU,
+    WM_INPUTLANGCHANGE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR,
+    WM_SYSKEYDOWN, WNDCLASSEXW, WS_CAPTION, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU,
 };
 
+use crate::registry::APP_KEY;
 use crate::win_util::to_wide;
 
 pub const HOTKEY_ID_AREA: i32 = 101;
 pub const HOTKEY_ID_FULL: i32 = 102;
 const HOTKEY_ID_PROBE: i32 = 199;
 
-const REG_SUBKEY: &str = "Software\\YASCT";
 const REG_VAL_AREA: &str = "HotkeyArea";
 const REG_VAL_FULL: &str = "HotkeyFull";
 
@@ -113,39 +110,61 @@ pub struct HotkeyConfig {
 /// Both default to `None` (no pre-registered hotkeys).
 pub fn load_config() -> HotkeyConfig {
     HotkeyConfig {
-        area: read_reg_dword(REG_VAL_AREA).and_then(HotkeySpec::unpack),
-        full: read_reg_dword(REG_VAL_FULL).and_then(HotkeySpec::unpack),
+        area: APP_KEY
+            .read_dword(REG_VAL_AREA)
+            .and_then(HotkeySpec::unpack),
+        full: APP_KEY
+            .read_dword(REG_VAL_FULL)
+            .and_then(HotkeySpec::unpack),
     }
 }
 
 pub fn save_config(cfg: HotkeyConfig) {
-    match cfg.area {
-        Some(hk) => write_reg_dword(REG_VAL_AREA, hk.pack()),
-        None => delete_reg_value(REG_VAL_AREA),
-    }
-    match cfg.full {
-        Some(hk) => write_reg_dword(REG_VAL_FULL, hk.pack()),
-        None => delete_reg_value(REG_VAL_FULL),
+    for (name, hotkey) in [(REG_VAL_AREA, cfg.area), (REG_VAL_FULL, cfg.full)] {
+        match hotkey {
+            Some(hk) => {
+                APP_KEY.write_dword(name, hk.pack());
+            }
+            None => APP_KEY.delete_value(name),
+        }
     }
 }
 
-/// Applies the configured hotkeys to the hidden tray window.
-/// Unregisters previous bindings first and registers any valid configured ones.
-pub fn apply_hotkeys(tray_hwnd: HWND, cfg: HotkeyConfig) {
-    unsafe {
-        UnregisterHotKey(tray_hwnd, HOTKEY_ID_AREA);
-        UnregisterHotKey(tray_hwnd, HOTKEY_ID_FULL);
+/// Applies the configured hotkeys to the hidden tray window, replacing previous bindings.
+///
+/// Returns the configured hotkeys that could NOT be registered, usually because another
+/// application already owns the combination.
+pub fn apply_hotkeys(tray_hwnd: HWND, cfg: HotkeyConfig) -> Vec<HotkeySpec> {
+    unregister_all(tray_hwnd);
 
-        if let Some(hk) = cfg.area {
-            if !is_reserved_windows_shortcut(hk) {
-                RegisterHotKey(tray_hwnd, HOTKEY_ID_AREA, hk.modifiers | MOD_NOREPEAT, hk.vk);
-            }
+    let mut failed = Vec::new();
+    for (id, hotkey) in [(HOTKEY_ID_AREA, cfg.area), (HOTKEY_ID_FULL, cfg.full)] {
+        let Some(hk) = hotkey else {
+            continue;
+        };
+        let duplicated = id == HOTKEY_ID_FULL && hotkey == cfg.area;
+        let registered = !duplicated
+            && !is_reserved_windows_shortcut(hk)
+            && unsafe { RegisterHotKey(tray_hwnd, id, hk.modifiers | MOD_NOREPEAT, hk.vk) } != 0;
+        if !registered {
+            failed.push(hk);
         }
-        if let Some(hk) = cfg.full {
-            if !is_reserved_windows_shortcut(hk) && Some(hk) != cfg.area {
-                RegisterHotKey(tray_hwnd, HOTKEY_ID_FULL, hk.modifiers | MOD_NOREPEAT, hk.vk);
-            }
-        }
+    }
+    failed
+}
+
+/// User-facing explanation for the hotkeys returned by [`apply_hotkeys`], if any.
+pub fn describe_failed_hotkeys(failed: &[HotkeySpec]) -> Option<String> {
+    let labels: Vec<String> = failed.iter().map(|hk| hk.format_label()).collect();
+    match labels.as_slice() {
+        [] => None,
+        [one] => Some(format!(
+            "\"{one}\" não está ativo: já está em uso por outro aplicativo."
+        )),
+        many => Some(format!(
+            "Atalhos inativos, em uso por outro aplicativo: {}.",
+            many.join(" e ")
+        )),
     }
 }
 
@@ -197,10 +216,15 @@ pub fn is_reserved_windows_shortcut(hk: HotkeySpec) -> bool {
     }
 
     // Alt system shortcuts
-    if alt && !ctrl && !win {
-        if matches!(vk, VK_TAB | VK_F4 | VK_SPACE | VK_ESCAPE | VK_SNAPSHOT | VK_RETURN) {
-            return true;
-        }
+    if alt
+        && !ctrl
+        && !win
+        && matches!(
+            vk,
+            VK_TAB | VK_F4 | VK_SPACE | VK_ESCAPE | VK_SNAPSHOT | VK_RETURN
+        )
+    {
+        return true;
     }
 
     // Ctrl+Alt+Del / Ctrl+Shift+Esc / Ctrl+Esc
@@ -229,11 +253,7 @@ pub fn is_reserved_windows_shortcut(hk: HotkeySpec) -> bool {
     }
 
     // F1 alone or Ctrl+F1
-    if vk == VK_F1 && !alt && !win && !shift {
-        return true;
-    }
-
-    false
+    vk == VK_F1 && !alt && !win && !shift
 }
 
 /// Validates a candidate hotkey against:
@@ -285,7 +305,12 @@ pub fn validate_and_probe_hotkey(
     Ok(())
 }
 
+/// Name of a virtual key as printed on the active keyboard layout.
 fn vk_to_name(vk: u32) -> String {
+    vk_to_name_for_layout(vk, unsafe { GetKeyboardLayout(0) })
+}
+
+fn vk_to_name_for_layout(vk: u32, layout: HKL) -> String {
     let v = vk as u16;
     if (0x41..=0x5A).contains(&v) {
         return ((v as u8) as char).to_string();
@@ -293,7 +318,7 @@ fn vk_to_name(vk: u32) -> String {
     if (0x30..=0x39).contains(&v) {
         return ((v as u8) as char).to_string();
     }
-    if (VK_F1..=VK_F12).contains(&v) {
+    if (VK_F1..=VK_F24).contains(&v) {
         return format!("F{}", (v - VK_F1) + 1);
     }
     match v {
@@ -310,80 +335,59 @@ fn vk_to_name(vk: u32) -> String {
         0x23 => "End".into(),
         0x21 => "PageUp".into(),
         0x22 => "PageDown".into(),
-        _ => format!("Key(0x{v:02X})"),
+        // Numpad keys are named explicitly: the layout only reports their bare character,
+        // which would be indistinguishable from the main-block key.
+        0x60..=0x69 => format!("Num {}", v - 0x60),
+        0x6A => "Num *".into(),
+        0x6B => "Num +".into(),
+        0x6D => "Num -".into(),
+        0x6E => "Num ,".into(),
+        0x6F => "Num /".into(),
+        0xC2 => "Num .".into(), // VK_ABNT_C2
+        _ => layout_key_label(vk, layout)
+            .or_else(|| system_key_name(vk, layout))
+            .unwrap_or_else(|| format!("Key(0x{v:02X})")),
     }
 }
 
-fn read_reg_dword(value_name: &str) -> Option<u32> {
-    unsafe {
-        let subkey = to_wide(REG_SUBKEY);
-        let mut hkey: HKEY = null_mut();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
-            return None;
-        }
-        let val_w = to_wide(value_name);
-        let mut val_type: u32 = 0;
-        let mut data: u32 = 0;
-        let mut data_len: u32 = std::mem::size_of::<u32>() as u32;
-        let rc = RegQueryValueExW(
-            hkey,
-            val_w.as_ptr(),
-            null_mut(),
-            &mut val_type,
-            &mut data as *mut u32 as *mut u8,
-            &mut data_len,
-        );
-        RegCloseKey(hkey);
-        if rc == 0 && val_type == REG_DWORD {
-            Some(data)
-        } else {
-            None
-        }
-    }
+/// Resolves the unshifted character printed on a key (`VK_OEM_*` codes vary per layout:
+/// 0xDB is `[` on US but the `´` accent key on ABNT2).
+fn layout_key_label(vk: u32, layout: HKL) -> Option<String> {
+    // Leaves the thread's pending dead-key state untouched (Windows 10 1607+).
+    const NO_KEYBOARD_STATE_CHANGE: u32 = 1 << 2;
+
+    let key_state = [0u8; 256];
+    let mut buf = [0u16; 8];
+    let len = unsafe {
+        ToUnicodeEx(
+            vk,
+            MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC_EX, layout),
+            key_state.as_ptr(),
+            buf.as_mut_ptr(),
+            buf.len() as i32,
+            NO_KEYBOARD_STATE_CHANGE,
+            layout,
+        )
+    };
+    // Negative for dead keys (accents), whose character is still written to the buffer
+    let count = (len.unsigned_abs() as usize).min(buf.len());
+    let c = char::decode_utf16(buf[..count].iter().copied())
+        .next()?
+        .ok()?;
+    (!c.is_control() && !c.is_whitespace()).then(|| c.to_uppercase().collect())
 }
 
-fn write_reg_dword(value_name: &str, data: u32) {
-    unsafe {
-        let subkey = to_wide(REG_SUBKEY);
-        let mut hkey: HKEY = null_mut();
-        if RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            subkey.as_ptr(),
-            0,
-            null(),
-            REG_OPTION_NON_VOLATILE,
-            KEY_WRITE,
-            null(),
-            &mut hkey,
-            null_mut(),
-        ) != 0
-        {
-            return;
-        }
-        let val_w = to_wide(value_name);
-        RegSetValueExW(
-            hkey,
-            val_w.as_ptr(),
-            0,
-            REG_DWORD,
-            &data as *const u32 as *const u8,
-            std::mem::size_of::<u32>() as u32,
-        );
-        RegCloseKey(hkey);
+/// Localized key name provided by the keyboard driver, for keys that type no character.
+fn system_key_name(vk: u32, layout: HKL) -> Option<String> {
+    let scan = unsafe { MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC_EX, layout) };
+    if scan == 0 {
+        return None;
     }
-}
-
-fn delete_reg_value(value_name: &str) {
-    unsafe {
-        let subkey = to_wide(REG_SUBKEY);
-        let mut hkey: HKEY = null_mut();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_WRITE, &mut hkey) != 0 {
-            return;
-        }
-        let val_w = to_wide(value_name);
-        RegDeleteValueW(hkey, val_w.as_ptr());
-        RegCloseKey(hkey);
-    }
+    let extended = (scan >> 8) & 0xFF == 0xE0;
+    let key_lparam = ((scan & 0xFF) << 16) | ((extended as u32) << 24);
+    let mut buf = [0u16; 64];
+    let len = unsafe { GetKeyNameTextW(key_lparam as i32, buf.as_mut_ptr(), buf.len() as i32) };
+    (len > 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
 }
 
 // =============================================================================
@@ -438,11 +442,7 @@ impl HotkeysDialogState {
 
 unsafe fn make_font(name: &str, height: i32, weight: i32) -> HFONT {
     let w = to_wide(name);
-    unsafe {
-        CreateFontW(
-            -height, 0, 0, 0, weight, 0, 0, 0, 0, 0, 0, 5, 0, w.as_ptr(),
-        )
-    }
+    unsafe { CreateFontW(-height, 0, 0, 0, weight, 0, 0, 0, 0, 0, 0, 5, 0, w.as_ptr()) }
 }
 
 pub fn show_hotkeys_dialog(tray_hwnd: HWND, initial: HotkeyConfig) -> HotkeyConfig {
@@ -544,7 +544,12 @@ pub fn show_hotkeys_dialog(tray_hwnd: HWND, initial: HotkeyConfig) -> HotkeyConf
             hwnd, pos_x, pos_y, win_w, win_h, 0,
         );
 
-        let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        let mut client = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
         GetClientRect(hwnd, &mut client);
         let cw = client.right - client.left;
         let ch = client.bottom - client.top;
@@ -611,13 +616,17 @@ pub fn show_hotkeys_dialog(tray_hwnd: HWND, initial: HotkeyConfig) -> HotkeyConf
             },
         ];
 
-        let mut state = Box::new(HotkeysDialogState {
+        // Re-applying is idempotent and tells whether the saved hotkeys are actually active
+        let inactive = describe_failed_hotkeys(&apply_hotkeys(tray_hwnd, initial));
+
+        let state = Box::into_raw(Box::new(HotkeysDialogState {
             tray_hwnd,
             cfg: initial,
             recording: None,
-            status_msg: "Clique em \"Definir\" e pressione uma combinação (ex: Ctrl + Alt + A)."
-                .into(),
-            status_is_error: false,
+            status_is_error: inactive.is_some(),
+            status_msg: inactive.unwrap_or_else(|| {
+                "Clique em \"Definir\" e pressione uma combinação (ex: Ctrl + Alt + A).".into()
+            }),
             hovered: None,
             buttons,
             dpi,
@@ -629,20 +638,20 @@ pub fn show_hotkeys_dialog(tray_hwnd: HWND, initial: HotkeyConfig) -> HotkeyConf
             font_key: make_font("Consolas", s(13), 600),
             font_btn: make_font("Segoe UI", s(12), 600),
             done: false,
-        });
+        }));
 
-        SetWindowLongPtrW(
-            hwnd,
-            GWLP_USERDATA,
-            (&mut *state as *mut HotkeysDialogState) as isize,
-        );
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
 
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
         InvalidateRect(hwnd, null(), 0);
 
         let mut msg: MSG = std::mem::zeroed();
-        while !state.done {
+        loop {
+            // Set by the window procedure through the same pointer
+            if (*state).done {
+                break;
+            }
             if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
                 break;
             }
@@ -650,8 +659,9 @@ pub fn show_hotkeys_dialog(tray_hwnd: HWND, initial: HotkeyConfig) -> HotkeyConf
             DispatchMessageW(&msg);
         }
 
-        let final_cfg = state.cfg;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        let state = Box::from_raw(state);
+        let final_cfg = state.cfg;
         DestroyWindow(hwnd);
         while PeekMessageW(&mut msg, hwnd, 0, 0, PM_NOREMOVE) != 0 {
             if GetMessageW(&mut msg, hwnd, 0, 0) <= 0 {
@@ -769,6 +779,11 @@ unsafe extern "system" fn hotkeys_wnd_proc(
                 }
                 0
             }
+            WM_INPUTLANGCHANGE => {
+                // Key labels depend on the active layout
+                InvalidateRect(hwnd, null(), 0);
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let vk = wparam as u16;
                 if vk == VK_ESCAPE {
@@ -810,23 +825,21 @@ unsafe extern "system" fn hotkeys_wnd_proc(
                         SlotKind::Full => (state.cfg.full, state.cfg.area),
                     };
 
-                    match validate_and_probe_hotkey(
-                        state.tray_hwnd,
-                        cand,
-                        other_slot,
-                        current_slot,
-                    ) {
+                    match validate_and_probe_hotkey(state.tray_hwnd, cand, other_slot, current_slot)
+                    {
                         Ok(()) => {
                             match slot {
                                 SlotKind::Area => state.cfg.area = Some(cand),
                                 SlotKind::Full => state.cfg.full = Some(cand),
                             }
                             save_config(state.cfg);
-                            apply_hotkeys(state.tray_hwnd, state.cfg);
+                            let inactive =
+                                describe_failed_hotkeys(&apply_hotkeys(state.tray_hwnd, state.cfg));
                             state.recording = None;
-                            state.status_msg =
-                                format!("Atalho salvo com sucesso: {}", cand.format_label());
-                            state.status_is_error = false;
+                            state.status_is_error = inactive.is_some();
+                            state.status_msg = inactive.unwrap_or_else(|| {
+                                format!("Atalho salvo com sucesso: {}", cand.format_label())
+                            });
                         }
                         Err(err) => {
                             state.status_msg = err;
@@ -840,7 +853,12 @@ unsafe extern "system" fn hotkeys_wnd_proc(
             WM_PAINT => {
                 let mut ps: PAINTSTRUCT = std::mem::zeroed();
                 let hdc = BeginPaint(hwnd, &mut ps);
-                let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                let mut client = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
                 GetClientRect(hwnd, &mut client);
                 let cw = client.right - client.left;
                 let ch = client.bottom - client.top;
@@ -978,7 +996,7 @@ unsafe extern "system" fn hotkeys_wnd_proc(
                             right: cw - pad - state.s(130),
                             bottom: top + row_h - state.s(6),
                         },
-                        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
                     );
                 }
 
@@ -999,7 +1017,7 @@ unsafe extern "system" fn hotkeys_wnd_proc(
                         right: cw - pad,
                         bottom: ch - state.s(54),
                     },
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
                 );
 
                 // Buttons
@@ -1007,13 +1025,25 @@ unsafe extern "system" fn hotkeys_wnd_proc(
                     let is_hov = state.hovered == Some(btn.id);
                     let bg = match btn.id {
                         HkBtnId::RecordArea | HkBtnId::RecordFull => {
-                            if is_hov { COL_PRIMARY_HOVER } else { COL_PRIMARY }
+                            if is_hov {
+                                COL_PRIMARY_HOVER
+                            } else {
+                                COL_PRIMARY
+                            }
                         }
                         HkBtnId::ClearArea | HkBtnId::ClearFull => {
-                            if is_hov { COL_DANGER } else { COL_SECONDARY }
+                            if is_hov {
+                                COL_DANGER
+                            } else {
+                                COL_SECONDARY
+                            }
                         }
                         HkBtnId::Close => {
-                            if is_hov { COL_SECONDARY_HOVER } else { COL_SECONDARY }
+                            if is_hov {
+                                COL_SECONDARY_HOVER
+                            } else {
+                                COL_SECONDARY
+                            }
                         }
                     };
                     draw_rounded_box(hdc, btn.rect, state.s(6), bg, bg);
@@ -1107,5 +1137,77 @@ mod tests {
         assert_eq!(HotkeySpec::unpack(hk.pack()), Some(hk));
         assert_eq!(hk.format_label(), "Ctrl + Alt + A");
         assert_eq!(HotkeySpec::unpack(0), None);
+    }
+
+    /// Runs `f` with the given layout, unloading it afterwards only if the test loaded it.
+    fn with_layout(klid: &str, f: impl FnOnce(HKL)) {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            GetKeyboardLayoutList, KLF_NOTELLSHELL, LoadKeyboardLayoutW, UnloadKeyboardLayout,
+        };
+        unsafe {
+            let mut loaded: [HKL; 64] = [null_mut(); 64];
+            let n = GetKeyboardLayoutList(loaded.len() as i32, loaded.as_mut_ptr()) as usize;
+            let layout = LoadKeyboardLayoutW(to_wide(klid).as_ptr(), KLF_NOTELLSHELL);
+            assert!(!layout.is_null(), "layout {klid} unavailable");
+            f(layout);
+            if !loaded[..n].contains(&layout) {
+                UnloadKeyboardLayout(layout);
+            }
+        }
+    }
+
+    #[test]
+    fn names_oem_keys_using_keyboard_layout() {
+        with_layout("00010416", |abnt2| {
+            assert_eq!(vk_to_name_for_layout(0xDB, abnt2), "´");
+            assert_eq!(vk_to_name_for_layout(0xDE, abnt2), "~");
+            assert_eq!(vk_to_name_for_layout(0xBA, abnt2), "Ç");
+            assert_eq!(vk_to_name_for_layout(0xBF, abnt2), ";");
+            assert_eq!(vk_to_name_for_layout(0xC1, abnt2), "/");
+        });
+        with_layout("00000409", |us| {
+            assert_eq!(vk_to_name_for_layout(0xDB, us), "[");
+            assert_eq!(vk_to_name_for_layout(0xC0, us), "`");
+        });
+    }
+
+    #[test]
+    fn describes_hotkeys_that_failed_to_register() {
+        let hk = |vk| HotkeySpec {
+            modifiers: MOD_CONTROL | MOD_ALT,
+            vk,
+        };
+        assert_eq!(describe_failed_hotkeys(&[]), None);
+        let one = describe_failed_hotkeys(&[hk(0x41)]).unwrap();
+        assert!(one.contains("\"Ctrl + Alt + A\""));
+        let two = describe_failed_hotkeys(&[hk(0x41), hk(0x42)]).unwrap();
+        assert!(two.contains("Ctrl + Alt + A e Ctrl + Alt + B"));
+    }
+
+    #[test]
+    fn reports_hotkey_already_owned_by_another_registration() {
+        // Thread-level hotkeys (null HWND) with an unlikely combination
+        let hk = HotkeySpec {
+            modifiers: MOD_CONTROL | MOD_ALT | MOD_SHIFT,
+            vk: VK_F24 as u32,
+        };
+        let cfg = HotkeyConfig {
+            area: Some(hk),
+            full: None,
+        };
+        unsafe {
+            assert_ne!(RegisterHotKey(null_mut(), 900, hk.modifiers, hk.vk), 0);
+            assert_eq!(apply_hotkeys(null_mut(), cfg), vec![hk]);
+            UnregisterHotKey(null_mut(), 900);
+        }
+        assert_eq!(apply_hotkeys(null_mut(), cfg), vec![]);
+        unregister_all(null_mut());
+    }
+
+    #[test]
+    fn names_numpad_and_extended_function_keys() {
+        assert_eq!(vk_to_name(0x60), "Num 0");
+        assert_eq!(vk_to_name(0x6B), "Num +");
+        assert_eq!(vk_to_name(VK_F24 as u32), "F24");
     }
 }

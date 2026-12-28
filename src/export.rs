@@ -1,8 +1,9 @@
 use std::io::Cursor;
-use std::path::PathBuf;
-use std::ptr::null_mut;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::clipboard::{self, CF_DIB, Clipboard};
+use crate::win_util::{file_timestamp, modern_save_file_dialog, show_save_error_dialog};
 use image::{ImageFormat, RgbaImage};
 use windows::ApplicationModel::DataTransfer::{DataRequestedEventArgs, DataTransferManager};
 use windows::Foundation::TypedEventHandler;
@@ -13,14 +14,10 @@ use windows::Win32::UI::Shell::IDataTransferManagerInterop;
 use windows::core::{HSTRING, Interface, factory};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER};
-use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
-};
-use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 
-use crate::win_util::{modern_save_file_dialog, show_save_error_dialog, to_wide};
-
-const CF_DIB: u32 = 8;
+const SHARE_FILE_PREFIX: &str = "YASCT_Share_";
+/// Target apps may read the shared file long after the Share Sheet closes, so it is only removed later.
+const SHARE_FILE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Converts top-down 32-bit BGRA pixels into an `RgbaImage`.
 pub fn bgra_to_rgba_image(bgra: &[u8], width: u32, height: u32) -> Result<RgbaImage, String> {
@@ -34,8 +31,10 @@ pub fn bgra_to_rgba_image(bgra: &[u8], width: u32, height: u32) -> Result<RgbaIm
 
     let mut rgba = vec![0u8; expected];
     for (src, dst) in bgra[..expected]
-        .chunks_exact(4)
-        .zip(rgba.chunks_exact_mut(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(rgba.as_chunks_mut::<4>().0)
     {
         dst[0] = src[2]; // R
         dst[1] = src[1]; // G
@@ -69,59 +68,34 @@ pub fn copy_image_to_clipboard(bgra: &[u8], width: u32, height: u32) -> Result<(
     let hdr_size = std::mem::size_of::<BITMAPINFOHEADER>();
     let dib_size = hdr_size + pixel_bytes;
 
-    unsafe {
-        if OpenClipboard(null_mut()) == 0 {
-            return Err("Não foi possível abrir a área de transferência.".into());
+    let mut hdr: BITMAPINFOHEADER = unsafe { std::mem::zeroed() };
+    hdr.biSize = hdr_size as u32;
+    hdr.biWidth = width as i32;
+    hdr.biHeight = height as i32; // bottom-up DIB for maximum app compatibility
+    hdr.biPlanes = 1;
+    hdr.biBitCount = 32;
+    hdr.biCompression = BI_RGB;
+    hdr.biSizeImage = pixel_bytes as u32;
+    // SAFETY: plain-old-data struct with no padding, viewed as its raw bytes
+    let hdr_bytes = unsafe { std::slice::from_raw_parts((&raw const hdr).cast::<u8>(), hdr_size) };
+
+    let clipboard = Clipboard::open()?;
+    clipboard.clear()?;
+    clipboard.set(CF_DIB, dib_size, |dst| {
+        let (dst_hdr, dst_pixels) = dst.split_at_mut(hdr_size);
+        dst_hdr.copy_from_slice(hdr_bytes);
+        let src_rows = bgra[..pixel_bytes].chunks_exact(stride).rev();
+        for (dst_row, src_row) in dst_pixels.chunks_exact_mut(stride).zip(src_rows) {
+            dst_row.copy_from_slice(src_row);
         }
-        EmptyClipboard();
+    })?;
 
-        // 1. CF_DIB
-        let h_dib = GlobalAlloc(GMEM_MOVEABLE, dib_size);
-        if h_dib.is_null() {
-            CloseClipboard();
-            return Err("Falha ao alocar memória para CF_DIB.".into());
-        }
-        let dib_ptr = GlobalLock(h_dib) as *mut u8;
-        if dib_ptr.is_null() {
-            CloseClipboard();
-            return Err("Falha ao bloquear memória para CF_DIB.".into());
-        }
-
-        let mut hdr: BITMAPINFOHEADER = std::mem::zeroed();
-        hdr.biSize = hdr_size as u32;
-        hdr.biWidth = width as i32;
-        hdr.biHeight = height as i32; // bottom-up DIB for maximum app compatibility
-        hdr.biPlanes = 1;
-        hdr.biBitCount = 32;
-        hdr.biCompression = BI_RGB;
-        hdr.biSizeImage = pixel_bytes as u32;
-
-        std::ptr::copy_nonoverlapping(&hdr as *const BITMAPINFOHEADER as *const u8, dib_ptr, hdr_size);
-
-        let dst_pixels = dib_ptr.add(hdr_size);
-        for y in 0..(height as usize) {
-            let src_row = &bgra[(height as usize - 1 - y) * stride..][..stride];
-            std::ptr::copy_nonoverlapping(src_row.as_ptr(), dst_pixels.add(y * stride), stride);
-        }
-        GlobalUnlock(h_dib);
-        SetClipboardData(CF_DIB, h_dib);
-
-        // 2. Registered "PNG" format for modern apps (Discord, Slack, browsers, etc.)
-        let png_fmt_name = to_wide("PNG");
-        let cf_png = RegisterClipboardFormatW(png_fmt_name.as_ptr());
-        if cf_png != 0 {
-            let h_png = GlobalAlloc(GMEM_MOVEABLE, png_bytes.len());
-            if !h_png.is_null() {
-                let png_ptr = GlobalLock(h_png) as *mut u8;
-                if !png_ptr.is_null() {
-                    std::ptr::copy_nonoverlapping(png_bytes.as_ptr(), png_ptr, png_bytes.len());
-                    GlobalUnlock(h_png);
-                    SetClipboardData(cf_png, h_png);
-                }
-            }
-        }
-
-        CloseClipboard();
+    // Registered "PNG" format for modern apps (Discord, Slack, browsers, etc.). Optional: every
+    // app can already paste the CF_DIB stored above.
+    if let Some(cf_png) = clipboard::register_format("PNG") {
+        let _ = clipboard.set(cf_png, png_bytes.len(), |dst| {
+            dst.copy_from_slice(&png_bytes)
+        });
     }
 
     Ok(())
@@ -143,11 +117,7 @@ pub fn save_image_with_dialog(
     width: u32,
     height: u32,
 ) -> Result<SaveDialogResult, String> {
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let default_name = format!("YASCT_{ts}.png");
+    let default_name = format!("YASCT_{}.png", file_timestamp());
 
     let Some(path) = modern_save_file_dialog(
         owner,
@@ -209,6 +179,31 @@ pub fn save_image_with_dialog(
     }
 }
 
+/// Removes temporary images left by previous shares once they are old enough to be unused.
+pub fn cleanup_shared_files() {
+    cleanup_shared_files_in(&std::env::temp_dir(), SHARE_FILE_MAX_AGE);
+}
+
+fn cleanup_shared_files_in(dir: &Path, max_age: Duration) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let is_share_file = name.starts_with(SHARE_FILE_PREFIX) && name.ends_with(".png");
+        let expired = || {
+            entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > max_age))
+        };
+        if is_share_file && expired() {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Opens the native Windows 10/11 Share Sheet (`DataTransferManager`) for the captured PNG.
 pub fn share_image_native(
     owner_hwnd: HWND,
@@ -216,20 +211,22 @@ pub fn share_image_native(
     width: u32,
     height: u32,
 ) -> Result<(), String> {
+    cleanup_shared_files();
     let png_bytes = encode_png(bgra, width, height)?;
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let temp_path = std::env::temp_dir().join(format!("YASCT_Share_{ts}.png"));
+    let temp_path = std::env::temp_dir().join(format!("{SHARE_FILE_PREFIX}{ts}.png"));
     std::fs::write(&temp_path, &png_bytes)
         .map_err(|e| format!("Falha ao gravar imagem temporária para compartilhamento: {e}"))?;
 
     let path_str = temp_path.to_string_lossy().to_string();
     let win_hwnd = WinHwnd(owner_hwnd);
 
-    let interop: IDataTransferManagerInterop = factory::<DataTransferManager, IDataTransferManagerInterop>()
-        .map_err(|e| format!("Compartilhamento nativo do Windows indisponível: {e}"))?;
+    let interop: IDataTransferManagerInterop =
+        factory::<DataTransferManager, IDataTransferManagerInterop>()
+            .map_err(|e| format!("Compartilhamento nativo do Windows indisponível: {e}"))?;
 
     let dtm: DataTransferManager = unsafe {
         interop
@@ -239,34 +236,30 @@ pub fn share_image_native(
 
     let handler = TypedEventHandler::<DataTransferManager, DataRequestedEventArgs>::new(
         move |_sender, args_opt| {
-            if let Some(args) = args_opt {
-                if let Ok(req) = args.Request() {
-                    let deferral = req.GetDeferral().ok();
-                    if let Ok(data) = req.Data() {
-                        if let Ok(props) = data.Properties() {
-                            let _ = props.SetTitle(&HSTRING::from("Captura YASCT"));
-                            let _ = props.SetDescription(&HSTRING::from(
-                                "Imagem capturada com YASCT",
-                            ));
+            if let Some(args) = args_opt
+                && let Ok(req) = args.Request()
+            {
+                let deferral = req.GetDeferral().ok();
+                if let Ok(data) = req.Data() {
+                    if let Ok(props) = data.Properties() {
+                        let _ = props.SetTitle(&HSTRING::from("Captura YASCT"));
+                        let _ = props.SetDescription(&HSTRING::from("Imagem capturada com YASCT"));
+                    }
+                    if let Ok(op) = StorageFile::GetFileFromPathAsync(&HSTRING::from(&path_str))
+                        && let Ok(file) = op.get()
+                    {
+                        if let Ok(stream_ref) = RandomAccessStreamReference::CreateFromFile(&file) {
+                            let _ = data.SetBitmap(&stream_ref);
                         }
-                        if let Ok(op) = StorageFile::GetFileFromPathAsync(&HSTRING::from(&path_str)) {
-                            if let Ok(file) = op.get() {
-                                if let Ok(stream_ref) = RandomAccessStreamReference::CreateFromFile(&file) {
-                                    let _ = data.SetBitmap(&stream_ref);
-                                }
-                                let items: Vec<Option<windows::Storage::IStorageItem>> =
-                                    vec![file.cast::<windows::Storage::IStorageItem>().ok()];
-                                if let Ok(iter) =
-                                    windows_collections_single_item(items)
-                                {
-                                    let _ = data.SetStorageItemsReadOnly(&iter);
-                                }
-                            }
+                        let items: Vec<Option<windows::Storage::IStorageItem>> =
+                            vec![file.cast::<windows::Storage::IStorageItem>().ok()];
+                        if let Ok(iter) = windows_collections_single_item(items) {
+                            let _ = data.SetStorageItemsReadOnly(&iter);
                         }
                     }
-                    if let Some(def) = deferral {
-                        let _ = def.Complete();
-                    }
+                }
+                if let Some(def) = deferral {
+                    let _ = def.Complete();
                 }
             }
             Ok(())
@@ -360,4 +353,30 @@ fn windows_collections_single_item(
 > {
     let first = items.pop().flatten();
     Ok(SingleStorageItemIterable(first).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removes_only_expired_share_files() {
+        let dir = std::env::temp_dir().join(format!("yasct-test-share-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let create = |name: &str, age_hours: u64| {
+            let file = std::fs::File::create(dir.join(name)).unwrap();
+            let modified = SystemTime::now() - Duration::from_secs(age_hours * 3600);
+            file.set_modified(modified).unwrap();
+        };
+        create("YASCT_Share_1.png", 48);
+        create("YASCT_Share_2.png", 1);
+        create("outro.png", 48);
+
+        cleanup_shared_files_in(&dir, SHARE_FILE_MAX_AGE);
+
+        assert!(!dir.join("YASCT_Share_1.png").exists());
+        assert!(dir.join("YASCT_Share_2.png").exists());
+        assert!(dir.join("outro.png").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

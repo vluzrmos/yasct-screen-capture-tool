@@ -2,6 +2,7 @@ pub mod icons;
 pub mod layout;
 pub mod model;
 pub mod renderer;
+pub mod text_edit;
 
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
@@ -11,8 +12,9 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE,
-    VK_OEM_MINUS, VK_OEM_PLUS, VK_RETURN, VK_SHIFT, VK_SPACE,
+    GetKeyState, ReleaseCapture, SetCapture, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
+    VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_OEM_MINUS, VK_OEM_PLUS, VK_RETURN, VK_RIGHT, VK_SHIFT,
+    VK_SPACE, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
@@ -29,6 +31,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::capture::{CaptureMode, CapturedScreen};
+use crate::clipboard;
 use crate::dialog::{DialogKind, show_modern_dialog};
 use crate::export::{
     SaveDialogResult, copy_image_to_clipboard, save_image_with_dialog, share_image_native,
@@ -47,9 +50,10 @@ use model::{
     ToolKind, make_circle_annotation, make_ellipse_annotation,
 };
 use renderer::{
-    EditorRenderer, LiveRenderState, PersistentHud, enumerate_system_fonts, measure_text_size,
-    render_final_bgra,
+    EditorRenderer, LiveRenderState, PersistentHud, TextStyle, enumerate_system_fonts,
+    measure_text_size, render_final_bgra, text_offset_at_point,
 };
+use text_edit::{CharDecoder, TextEdit};
 
 thread_local! {
     static PERSISTENT_HUD: RefCell<Option<PersistentHud>> = const { RefCell::new(None) };
@@ -62,7 +66,7 @@ unsafe fn create_hud_window() -> HWND {
         REGISTER_EDITOR_CLASS.call_once(|| {
             let app_icon = LoadImageW(
                 hinstance,
-                1usize as *const u16,
+                std::ptr::dangling::<u16>(),
                 IMAGE_ICON,
                 32,
                 32,
@@ -202,8 +206,9 @@ struct EditorState<'a> {
     hovered_font_idx: Option<usize>,
     hovered_over_dropdown: bool,
 
-    /// Inline text currently being typed for insertion: `(pos_in_image_space, content)`
-    text_editing: Option<(PointF, String)>,
+    /// Inline text currently being typed for insertion
+    text_editing: Option<TextEdit>,
+    char_decoder: CharDecoder,
 
     hovered_tool: Option<ToolButtonId>,
     hovered_action: Option<ActionButtonId>,
@@ -336,7 +341,7 @@ impl<'a> EditorState<'a> {
         {
             let font_name = self.current_font_family().to_string();
             let (new_bw, new_bh) = measure_text_size(
-                &self.renderer.dwrite_factory,
+                self.renderer.dwrite_factory,
                 content,
                 &font_name,
                 self.font_size,
@@ -363,11 +368,13 @@ impl<'a> EditorState<'a> {
     }
 
     fn commit_text_if_any(&mut self) {
-        if let Some((pos, content)) = self.text_editing.take() {
+        if let Some(edit) = self.text_editing.take() {
+            let pos = edit.pos;
+            let content = edit.into_text();
             if !content.trim().is_empty() {
                 let font_name = self.current_font_family().to_string();
                 let (w, h) = measure_text_size(
-                    &self.renderer.dwrite_factory,
+                    self.renderer.dwrite_factory,
                     &content,
                     &font_name,
                     self.font_size,
@@ -389,6 +396,83 @@ impl<'a> EditorState<'a> {
                 });
             }
         }
+    }
+
+    /// Moves the caret to `img_pt` when it falls on the text being typed.
+    fn place_caret_at(&mut self, img_pt: PointF) -> bool {
+        let Some(edit) = self.text_editing.as_ref() else {
+            return false;
+        };
+        let style = TextStyle {
+            font_family: self.current_font_family(),
+            font_size: self.font_size,
+            bold: self.font_bold,
+            italic: self.font_italic,
+        };
+        let dwrite = &self.renderer.dwrite_factory;
+        let (w, h) = measure_text_size(
+            dwrite,
+            edit.text(),
+            style.font_family,
+            style.font_size,
+            style.bold,
+            style.italic,
+        );
+        let local = PointF {
+            x: img_pt.x - edit.pos.x,
+            y: img_pt.y - edit.pos.y,
+        };
+        // Horizontal slack makes the start and end of the lines easy to hit
+        let slack = self.font_size * 0.5;
+        if local.x < -slack || local.x > w + slack || local.y < 0.0 || local.y > h {
+            return false;
+        }
+        let offset = text_offset_at_point(dwrite, edit.text(), style, local);
+        if let Some(edit) = self.text_editing.as_mut() {
+            edit.set_caret(offset);
+        }
+        true
+    }
+
+    /// Handles a key press while text is being typed (characters arrive through `WM_CHAR`).
+    fn handle_text_key(&mut self, vk: u16, ctrl: bool, alt: bool) {
+        match vk {
+            VK_ESCAPE => self.text_editing = None,
+            VK_RETURN if ctrl => self.commit_text_if_any(),
+            // Alt excluded: AltGr is reported as Ctrl+Alt
+            0x56 if ctrl && !alt => match clipboard::read_text() {
+                Ok(Some(text)) => {
+                    if let Some(edit) = self.text_editing.as_mut() {
+                        edit.insert(&text);
+                    }
+                }
+                Ok(None) => self.set_toast("Não há texto na área de transferência"),
+                Err(e) => self.set_toast(e),
+            },
+            _ => {
+                let Some(edit) = self.text_editing.as_mut() else {
+                    return;
+                };
+                match vk {
+                    VK_RETURN => edit.insert("\n"),
+                    VK_BACK if ctrl => edit.backspace_word(),
+                    VK_BACK => edit.backspace(),
+                    VK_DELETE => edit.delete(),
+                    VK_LEFT if ctrl => edit.move_word_left(),
+                    VK_LEFT => edit.move_left(),
+                    VK_RIGHT if ctrl => edit.move_word_right(),
+                    VK_RIGHT => edit.move_right(),
+                    VK_UP => edit.move_up(),
+                    VK_DOWN => edit.move_down(),
+                    VK_HOME if ctrl => edit.move_text_start(),
+                    VK_HOME => edit.move_line_start(),
+                    VK_END if ctrl => edit.move_text_end(),
+                    VK_END => edit.move_line_end(),
+                    _ => return,
+                }
+            }
+        }
+        self.invalidate();
     }
 
     fn build_preview_annotation(&self) -> Option<Annotation> {
@@ -676,7 +760,11 @@ impl<'a> EditorState<'a> {
                 }
             }
             StyleButtonId::CustomColor => {
-                let init = (self.active_color.r, self.active_color.g, self.active_color.b);
+                let init = (
+                    self.active_color.r,
+                    self.active_color.g,
+                    self.active_color.b,
+                );
                 if let Some((r, g, b)) = pick_color_dialog(self.hwnd, init) {
                     self.active_color = ColorRgb::new(r, g, b);
                     self.apply_style_to_selected_text();
@@ -710,17 +798,20 @@ impl<'a> EditorState<'a> {
     }
 
     fn hit_test_active_handles(&self, screen_pt: PointF) -> Option<(BorderHit, RectF, usize)> {
-        let img_pt = self.doc.viewport.screen_to_image(screen_pt, self.doc.selection);
+        let img_pt = self
+            .doc
+            .viewport
+            .screen_to_image(screen_pt, self.doc.selection);
         let tol = (8.0 / self.doc.viewport.zoom).clamp(5.0, 18.0);
 
-        if let Some(sel_idx) = self.doc.selected_annotation {
-            if let Some(ann) = self.doc.annotations.get(sel_idx) {
-                let is_text = matches!(ann, Annotation::Text { .. });
-                if self.active_tool == ToolKind::Select || is_text {
-                    let bb = ann.bounding_box();
-                    if let Some(hit) = ResizeHandle::hit_test_border(bb, img_pt, tol) {
-                        return Some((hit, bb, sel_idx));
-                    }
+        if let Some(sel_idx) = self.doc.selected_annotation
+            && let Some(ann) = self.doc.annotations.get(sel_idx)
+        {
+            let is_text = matches!(ann, Annotation::Text { .. });
+            if self.active_tool == ToolKind::Select || is_text {
+                let bb = ann.bounding_box();
+                if let Some(hit) = ResizeHandle::hit_test_border(bb, img_pt, tol) {
+                    return Some((hit, bb, sel_idx));
                 }
             }
         }
@@ -742,16 +833,16 @@ impl<'a> EditorState<'a> {
         self.hovered_over_dropdown = false;
 
         // Font dropdown hover (triggers live font preview on text!)
-        if let Some(dd) = self.compute_current_font_dropdown(&layout) {
-            if dd.panel.contains(pt.x, pt.y) {
-                self.hovered_over_dropdown = true;
-                self.hovered_font_idx = dd
-                    .rows
-                    .iter()
-                    .find(|(_, r)| r.contains(pt.x, pt.y))
-                    .map(|(idx, _)| *idx);
-                return;
-            }
+        if let Some(dd) = self.compute_current_font_dropdown(&layout)
+            && dd.panel.contains(pt.x, pt.y)
+        {
+            self.hovered_over_dropdown = true;
+            self.hovered_font_idx = dd
+                .rows
+                .iter()
+                .find(|(_, r)| r.contains(pt.x, pt.y))
+                .map(|(idx, _)| *idx);
+            return;
         }
         self.hovered_font_idx = None;
 
@@ -777,12 +868,12 @@ impl<'a> EditorState<'a> {
             }
         }
 
-        if let Some(del_r) = self.selected_delete_btn_rect() {
-            if del_r.contains(pt.x, pt.y) {
-                self.hovered_delete_btn = true;
-                self.hovered_tooltip = Some((pt, "Remover esta marcação (Del)".into()));
-                return;
-            }
+        if let Some(del_r) = self.selected_delete_btn_rect()
+            && del_r.contains(pt.x, pt.y)
+        {
+            self.hovered_delete_btn = true;
+            self.hovered_tooltip = Some((pt, "Remover esta marcação (Del)".into()));
+            return;
         }
         if let Some((hit, _, _)) = self.hit_test_active_handles(pt) {
             match hit {
@@ -802,18 +893,18 @@ impl<'a> EditorState<'a> {
             return false;
         }
         let layout = self.compute_current_layout();
-        if let Some(dd) = self.compute_current_font_dropdown(&layout) {
-            if dd.panel.contains(pt.x, pt.y) {
-                return true;
-            }
+        if let Some(dd) = self.compute_current_font_dropdown(&layout)
+            && dd.panel.contains(pt.x, pt.y)
+        {
+            return true;
         }
         if layout.tools_panel.contains(pt.x, pt.y) || layout.actions_panel.contains(pt.x, pt.y) {
             return true;
         }
-        if let Some(sp) = layout.style_panel {
-            if sp.contains(pt.x, pt.y) {
-                return true;
-            }
+        if let Some(sp) = layout.style_panel
+            && sp.contains(pt.x, pt.y)
+        {
+            return true;
         }
         false
     }
@@ -907,7 +998,7 @@ pub fn run_capture_session(tray_hwnd: HWND, screen: &CapturedScreen, mode: Captu
             .position(|f| f.eq_ignore_ascii_case("Segoe UI"))
             .unwrap_or(0);
 
-        let mut state = Box::new(EditorState {
+        let state = Box::into_raw(Box::new(EditorState {
             hwnd,
             tray_hwnd,
             screen,
@@ -958,6 +1049,7 @@ pub fn run_capture_session(tray_hwnd: HWND, screen: &CapturedScreen, mode: Captu
             hovered_font_idx: None,
             hovered_over_dropdown: false,
             text_editing: None,
+            char_decoder: CharDecoder::default(),
             hovered_tool: None,
             hovered_action: None,
             hovered_style: None,
@@ -968,20 +1060,20 @@ pub fn run_capture_session(tray_hwnd: HWND, screen: &CapturedScreen, mode: Captu
             status_toast: None,
             minimized_to_taskbar: false,
             done: false,
-        });
+        }));
 
-        SetWindowLongPtrW(
-            hwnd,
-            GWLP_USERDATA,
-            (&mut *state as *mut EditorState<'_>) as isize,
-        );
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
 
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
         InvalidateRect(hwnd, null(), 0);
 
         let mut msg: MSG = std::mem::zeroed();
-        while !state.done {
+        loop {
+            // Set by the window procedure through the same pointer
+            if (*state).done {
+                break;
+            }
             if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
                 break;
             }
@@ -1001,18 +1093,10 @@ pub fn run_capture_session(tray_hwnd: HWND, screen: &CapturedScreen, mode: Captu
         }
 
         // Drop state (and its screen_bitmap) BEFORE shrinking HUD swapchain to 1x1 px!
-        drop(state);
+        drop(Box::from_raw(state));
 
         // Shrink GPU backbuffer to 1x1 px to free fullscreen VRAM while staying pre-warmed
-        SetWindowPos(
-            hwnd,
-            HWND_NOTOPMOST,
-            0,
-            0,
-            1,
-            1,
-            SWP_NOACTIVATE,
-        );
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 1, 1, SWP_NOACTIVATE);
     }
 
     hud.shrink_to_idle();
@@ -1140,14 +1224,14 @@ unsafe extern "system" fn editor_wnd_proc(
                 // 1. Check Font Dropdown clicks (scrollbar track/thumb + font rows + search box)
                 if let Some(dd) = state.compute_current_font_dropdown(&layout) {
                     if dd.panel.contains(p.x, p.y) {
-                        if let Some(track) = dd.scrollbar_track {
-                            if track.contains(p.x, p.y) {
-                                state.font_dropdown_scroll = dd.scroll_offset_for_y(p.y);
-                                state.drag_mode = DragMode::DragFontScrollbar;
-                                SetCapture(hwnd);
-                                state.invalidate();
-                                return 0;
-                            }
+                        if let Some(track) = dd.scrollbar_track
+                            && track.contains(p.x, p.y)
+                        {
+                            state.font_dropdown_scroll = dd.scroll_offset_for_y(p.y);
+                            state.drag_mode = DragMode::DragFontScrollbar;
+                            SetCapture(hwnd);
+                            state.invalidate();
+                            return 0;
                         }
                         if let Some((idx, _)) = dd.rows.iter().find(|(_, r)| r.contains(p.x, p.y)) {
                             state.font_idx = *idx;
@@ -1202,14 +1286,14 @@ unsafe extern "system" fn editor_wnd_proc(
                 }
 
                 // 3.5. Check small circular delete button on currently selected annotation
-                if let Some(del_r) = state.selected_delete_btn_rect() {
-                    if del_r.contains(p.x, p.y) {
-                        state.doc.remove_selected();
-                        state.hovered_delete_btn = false;
-                        state.hovered_tooltip = None;
-                        state.invalidate();
-                        return 0;
-                    }
+                if let Some(del_r) = state.selected_delete_btn_rect()
+                    && del_r.contains(p.x, p.y)
+                {
+                    state.doc.remove_selected();
+                    state.hovered_delete_btn = false;
+                    state.hovered_tooltip = None;
+                    state.invalidate();
+                    return 0;
                 }
 
                 // 4. Check handles (resize) & border edges (move) on selected annotation first,
@@ -1280,9 +1364,13 @@ unsafe extern "system" fn editor_wnd_proc(
                     }
 
                     if state.active_tool == ToolKind::Text {
+                        if state.place_caret_at(img_pt) {
+                            state.invalidate();
+                            return 0;
+                        }
                         state.commit_text_if_any();
                         state.doc.selected_annotation = None;
-                        state.text_editing = Some((img_pt, String::new()));
+                        state.text_editing = Some(TextEdit::new(img_pt));
                         state.invalidate();
                         return 0;
                     }
@@ -1337,7 +1425,14 @@ unsafe extern "system" fn editor_wnd_proc(
                         let keep_aspect = is_key_down(VK_SHIFT);
                         if let Some(handle) = state.resize_handle {
                             let new_sel = handle
-                                .apply_to_rect(state.resize_orig_rect, dx, dy, 24.0, 24.0, keep_aspect)
+                                .apply_to_rect(
+                                    state.resize_orig_rect,
+                                    dx,
+                                    dy,
+                                    24.0,
+                                    24.0,
+                                    keep_aspect,
+                                )
                                 .clamp_to(state.doc.screen_bounds);
                             if new_sel.width() >= 24.0 && new_sel.height() >= 24.0 {
                                 state.doc.selection = new_sel;
@@ -1353,8 +1448,10 @@ unsafe extern "system" fn editor_wnd_proc(
                         let bounds = state.doc.screen_bounds;
                         let max_l = (bounds.right - w).max(bounds.left);
                         let max_t = (bounds.bottom - h).max(bounds.top);
-                        let new_l = (orig.left + (p.x - state.drag_start_screen.x)).clamp(bounds.left, max_l);
-                        let new_t = (orig.top + (p.y - state.drag_start_screen.y)).clamp(bounds.top, max_t);
+                        let new_l = (orig.left + (p.x - state.drag_start_screen.x))
+                            .clamp(bounds.left, max_l);
+                        let new_t =
+                            (orig.top + (p.y - state.drag_start_screen.y)).clamp(bounds.top, max_t);
                         state.doc.selection = RectF {
                             left: new_l,
                             top: new_t,
@@ -1369,13 +1466,13 @@ unsafe extern "system" fn editor_wnd_proc(
                         let dx = img_pt.x - state.move_last_img.x;
                         let dy = img_pt.y - state.move_last_img.y;
                         state.move_last_img = img_pt;
-                        if let Some(idx) = state.move_ann_idx {
-                            if let Some(ann) = state.doc.annotations.get_mut(idx) {
-                                ann.translate(dx, dy);
-                                state.move_total_dx += dx;
-                                state.move_total_dy += dy;
-                                state.invalidate();
-                            }
+                        if let Some(idx) = state.move_ann_idx
+                            && let Some(ann) = state.doc.annotations.get_mut(idx)
+                        {
+                            ann.translate(dx, dy);
+                            state.move_total_dx += dx;
+                            state.move_total_dy += dy;
+                            state.invalidate();
                         }
                     }
                     DragMode::ResizeAnnotation => {
@@ -1413,7 +1510,10 @@ unsafe extern "system" fn editor_wnd_proc(
                         let dx = p.x - state.last_pan_screen.x;
                         let dy = p.y - state.last_pan_screen.y;
                         state.last_pan_screen = p;
-                        state.doc.viewport.pan_by_screen_delta(dx, dy, state.doc.selection);
+                        state
+                            .doc
+                            .viewport
+                            .pan_by_screen_delta(dx, dy, state.doc.selection);
                         state.invalidate();
                     }
                     DragMode::None => {
@@ -1486,10 +1586,9 @@ unsafe extern "system" fn editor_wnd_proc(
                     DragMode::ResizeAnnotation => {
                         if let (Some(idx), Some(prev)) =
                             (state.resize_ann_idx.take(), state.resize_orig_ann.take())
+                            && let Some(next) = state.doc.annotations.get(idx).cloned()
                         {
-                            if let Some(next) = state.doc.annotations.get(idx).cloned() {
-                                state.doc.commit_replace(idx, prev, next);
-                            }
+                            state.doc.commit_replace(idx, prev, next);
                         }
                         state.resize_handle = None;
                         state.drag_mode = DragMode::None;
@@ -1545,20 +1644,20 @@ unsafe extern "system" fn editor_wnd_proc(
 
                     // Scroll the Font Dropdown list when open and cursor is over it!
                     let layout = state.compute_current_layout();
-                    if let Some(dd) = state.compute_current_font_dropdown(&layout) {
-                        if dd.panel.contains(screen_pt.x, screen_pt.y) {
-                            let max_scroll = dd.total_filtered.saturating_sub(dd.visible_count);
-                            if delta > 0.0 {
-                                state.font_dropdown_scroll =
-                                    state.font_dropdown_scroll.saturating_sub(3);
-                            } else {
-                                state.font_dropdown_scroll =
-                                    (state.font_dropdown_scroll + 3).min(max_scroll);
-                            }
-                            state.update_hover(screen_pt);
-                            state.invalidate();
-                            return 0;
+                    if let Some(dd) = state.compute_current_font_dropdown(&layout)
+                        && dd.panel.contains(screen_pt.x, screen_pt.y)
+                    {
+                        let max_scroll = dd.total_filtered.saturating_sub(dd.visible_count);
+                        if delta > 0.0 {
+                            state.font_dropdown_scroll =
+                                state.font_dropdown_scroll.saturating_sub(3);
+                        } else {
+                            state.font_dropdown_scroll =
+                                (state.font_dropdown_scroll + 3).min(max_scroll);
                         }
+                        state.update_hover(screen_pt);
+                        state.invalidate();
+                        return 0;
                     }
 
                     let target = if state.doc.selection.contains(screen_pt.x, screen_pt.y) {
@@ -1570,31 +1669,26 @@ unsafe extern "system" fn editor_wnd_proc(
                         }
                     };
                     let factor = if delta > 0.0 { 1.18 } else { 1.0 / 1.18 };
-                    state.doc.viewport.zoom_at(target, state.doc.selection, factor);
+                    state
+                        .doc
+                        .viewport
+                        .zoom_at(target, state.doc.selection, factor);
                     state.invalidate();
                 }
                 0
             }
             WM_CHAR => {
-                let ch = wparam as u32;
-                if state.font_dropdown_open {
-                    if ch >= 32 {
-                        if let Some(c) = char::from_u32(ch) {
-                            state.font_filter.push(c);
-                            state.font_dropdown_scroll = 0;
-                            state.hovered_font_idx = None;
-                            state.invalidate();
-                        }
-                    }
+                let Some(c) = state.char_decoder.push(wparam as u16) else {
                     return 0;
-                }
-                if let Some((_, ref mut text)) = state.text_editing {
-                    if ch >= 32 {
-                        if let Some(c) = char::from_u32(ch) {
-                            text.push(c);
-                            state.invalidate();
-                        }
-                    }
+                };
+                if state.font_dropdown_open {
+                    state.font_filter.push(c);
+                    state.font_dropdown_scroll = 0;
+                    state.hovered_font_idx = None;
+                    state.invalidate();
+                } else if let Some(edit) = state.text_editing.as_mut() {
+                    edit.insert(c.encode_utf8(&mut [0; 4]));
+                    state.invalidate();
                 }
                 0
             }
@@ -1611,7 +1705,8 @@ unsafe extern "system" fn editor_wnd_proc(
                         return 0;
                     } else if vk == VK_RETURN {
                         let filtered = filter_font_indices(&state.system_fonts, &state.font_filter);
-                        if let Some(idx) = state.hovered_font_idx.or_else(|| filtered.first().copied())
+                        if let Some(idx) =
+                            state.hovered_font_idx.or_else(|| filtered.first().copied())
                         {
                             state.font_idx = idx;
                             state.apply_style_to_selected_text();
@@ -1636,24 +1731,8 @@ unsafe extern "system" fn editor_wnd_proc(
                     return 0;
                 }
 
-                if let Some((_, ref mut text)) = state.text_editing {
-                    if vk == VK_ESCAPE {
-                        state.text_editing = None;
-                        state.invalidate();
-                        return 0;
-                    } else if vk == VK_RETURN && ctrl {
-                        state.commit_text_if_any();
-                        state.invalidate();
-                        return 0;
-                    } else if vk == VK_RETURN {
-                        text.push('\n');
-                        state.invalidate();
-                        return 0;
-                    } else if vk == VK_BACK {
-                        text.pop();
-                        state.invalidate();
-                        return 0;
-                    }
+                if state.text_editing.is_some() {
+                    state.handle_text_key(vk, ctrl, is_key_down(VK_MENU));
                     return 0;
                 }
 
@@ -1691,7 +1770,10 @@ unsafe extern "system" fn editor_wnd_proc(
                             x: (state.doc.selection.left + state.doc.selection.right) * 0.5,
                             y: (state.doc.selection.top + state.doc.selection.bottom) * 0.5,
                         };
-                        state.doc.viewport.zoom_at(center, state.doc.selection, 1.25);
+                        state
+                            .doc
+                            .viewport
+                            .zoom_at(center, state.doc.selection, 1.25);
                         state.invalidate();
                     } else if vk == VK_OEM_MINUS {
                         let center = PointF {
@@ -1729,10 +1811,6 @@ unsafe extern "system" fn editor_wnd_proc(
                     None
                 };
                 let preview_ann = state.build_preview_annotation();
-                let text_edit_ref = state
-                    .text_editing
-                    .as_ref()
-                    .map(|(p, s)| (*p, s.as_str()));
                 let tip_ref = state
                     .hovered_tooltip
                     .as_ref()
@@ -1756,7 +1834,7 @@ unsafe extern "system" fn editor_wnd_proc(
                     font_bold: state.font_bold,
                     font_italic: state.font_italic,
                     preview_annotation: preview_ann.as_ref(),
-                    text_editing: text_edit_ref,
+                    text_editing: state.text_editing.as_ref(),
                     font_dropdown: font_dropdown.as_ref(),
                     font_filter: &state.font_filter,
                     system_fonts: &state.system_fonts,
@@ -1774,7 +1852,7 @@ unsafe extern "system" fn editor_wnd_proc(
                 };
                 state.renderer.paint(&state.doc, &ui);
 
-                EndPaint(hwnd, &mut ps);
+                EndPaint(hwnd, &ps);
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),

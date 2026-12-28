@@ -97,10 +97,10 @@ fn try_decode(gray: &GrayImage) -> Option<String> {
     let mut prepared = rqrr::PreparedImage::prepare(gray.clone());
     let grids = prepared.detect_grids();
     for grid in grids {
-        if let Ok((_meta, content)) = grid.decode() {
-            if !content.is_empty() {
-                return Some(content);
-            }
+        if let Ok((_meta, content)) = grid.decode()
+            && !content.is_empty()
+        {
+            return Some(content);
         }
     }
     None
@@ -431,7 +431,10 @@ fn add_wifi_profile(wifi: &WifiConfig) -> Result<String, String> {
         .creation_flags(CREATE_NO_WINDOW)
         .output();
 
-    Ok(format!("A rede \"{}\" foi adicionada ao Windows.", wifi.ssid))
+    Ok(format!(
+        "A rede \"{}\" foi adicionada ao Windows.",
+        wifi.ssid
+    ))
 }
 
 #[cfg(test)]
@@ -444,7 +447,11 @@ mod tests {
         let qr_w = code.width() as u32;
         let total = (qr_w + quiet_zone * 2) * module_px;
 
-        let (dark_val, light_val) = if inverted { (245u8, 15u8) } else { (10u8, 250u8) };
+        let (dark_val, light_val) = if inverted {
+            (245u8, 15u8)
+        } else {
+            (10u8, 250u8)
+        };
         let mut img = GrayImage::from_pixel(total, total, image::Luma([light_val]));
 
         for y in 0..qr_w {
@@ -498,9 +505,15 @@ mod tests {
     #[test]
     fn decodes_inverted_and_small_qr() {
         let inv = render_qr_gray("https://rust-lang.org", 6, 4, true);
-        assert_eq!(decode_qr_from_gray(&inv).as_deref(), Some("https://rust-lang.org"));
+        assert_eq!(
+            decode_qr_from_gray(&inv).as_deref(),
+            Some("https://rust-lang.org")
+        );
 
         let tiny = render_qr_gray("tel:+5511999998888", 2, 2, false);
-        assert_eq!(decode_qr_from_gray(&tiny).as_deref(), Some("tel:+5511999998888"));
+        assert_eq!(
+            decode_qr_from_gray(&tiny).as_deref(),
+            Some("tel:+5511999998888")
+        );
     }
 }

@@ -3,18 +3,12 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HWND, SYSTEMTIME};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateCompatibleDC, CreateDIBSection,
     DIB_RGB_COLORS, DeleteDC, DeleteObject, SelectObject,
 };
-use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
-};
-use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
-};
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::UI::Controls::Dialogs::{
     CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW,
 };
@@ -24,47 +18,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_YESNO, MessageBoxW, SW_SHOWNORMAL,
 };
 
-const CF_UNICODETEXT: u32 = 13;
+use crate::registry::{RegKey, Root};
 
 pub fn to_wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(Some(0)).collect()
-}
-
-pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
-    let wide = to_wide(text);
-    let byte_len = wide.len() * std::mem::size_of::<u16>();
-
-    unsafe {
-        if OpenClipboard(null_mut()) == 0 {
-            return Err("Não foi possível abrir a área de transferência.".into());
-        }
-
-        EmptyClipboard();
-
-        let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
-        if hmem.is_null() {
-            CloseClipboard();
-            return Err("Falha ao alocar memória para a área de transferência.".into());
-        }
-
-        let ptr = GlobalLock(hmem) as *mut u16;
-        if ptr.is_null() {
-            CloseClipboard();
-            return Err("Falha ao bloquear memória para a área de transferência.".into());
-        }
-
-        std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
-        GlobalUnlock(hmem);
-
-        if SetClipboardData(CF_UNICODETEXT, hmem).is_null() {
-            CloseClipboard();
-            return Err("Falha ao definir dados na área de transferência.".into());
-        }
-
-        CloseClipboard();
-    }
-
-    Ok(())
 }
 
 pub fn open_url(url: &str) {
@@ -96,8 +53,7 @@ pub fn modern_save_file_dialog(
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use windows::Win32::UI::Shell::{
         FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_NOTESTFILECREATE,
-        FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FileSaveDialog, IFileSaveDialog,
-        SIGDN_FILESYSPATH,
+        FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FileSaveDialog, IFileSaveDialog, SIGDN_FILESYSPATH,
     };
     use windows::core::{HSTRING, PCWSTR};
 
@@ -109,10 +65,8 @@ pub fn modern_save_file_dialog(
             // FOS_NOTESTFILECREATE: evita erros genéricos prematuros no diálogo em pastas do
             // OneDrive (Files On-Demand) ou sob Acesso Controlado a Pastas, permitindo que o
             // YASCT capture falhas reais de gravação e exiba o diagnóstico adequado ao usuário.
-            opts |= FOS_OVERWRITEPROMPT
-                | FOS_NOCHANGEDIR
-                | FOS_FORCEFILESYSTEM
-                | FOS_NOTESTFILECREATE;
+            opts |=
+                FOS_OVERWRITEPROMPT | FOS_NOCHANGEDIR | FOS_FORCEFILESYSTEM | FOS_NOTESTFILECREATE;
             opts.0 &= !(FOS_FILEMUSTEXIST.0 | FOS_PATHMUSTEXIST.0);
             let _ = dialog.SetOptions(opts);
         }
@@ -155,41 +109,24 @@ pub fn save_text_file_dialog(owner: HWND, default_name: &str) -> Option<PathBuf>
         "Salvar conteúdo como...",
         default_name,
         "txt",
-        &[("Arquivo de texto (*.txt)", "*.txt"), ("Todos os arquivos (*.*)", "*.*")],
+        &[
+            ("Arquivo de texto (*.txt)", "*.txt"),
+            ("Todos os arquivos (*.*)", "*.*"),
+        ],
     )
 }
 
-const CFA_REG_SUBKEY: &str =
-    r"SOFTWARE\Microsoft\Windows Defender\Windows Defender Exploit Guard\Controlled Folder Access";
+const CFA_REG_KEY: RegKey = RegKey::new(
+    Root::LocalMachine,
+    r"SOFTWARE\Microsoft\Windows Defender\Windows Defender Exploit Guard\Controlled Folder Access",
+);
 const CFA_SETTINGS_URI: &str = "windowsdefender://ransomwareprotection";
 
 /// Queries Windows Defender Controlled Folder Access (`EnableControlledFolderAccess`) from HKLM.
 pub fn is_controlled_folder_access_enabled() -> Option<bool> {
-    unsafe {
-        let subkey = to_wide(CFA_REG_SUBKEY);
-        let mut hkey: HKEY = null_mut();
-        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
-            return None;
-        }
-        let val_w = to_wide("EnableControlledFolderAccess");
-        let mut val_type: u32 = 0;
-        let mut data: u32 = 0;
-        let mut data_len: u32 = std::mem::size_of::<u32>() as u32;
-        let rc = RegQueryValueExW(
-            hkey,
-            val_w.as_ptr(),
-            null_mut(),
-            &mut val_type,
-            &mut data as *mut u32 as *mut u8,
-            &mut data_len,
-        );
-        RegCloseKey(hkey);
-        if rc == 0 && val_type == REG_DWORD {
-            Some(data == 1)
-        } else {
-            None
-        }
-    }
+    CFA_REG_KEY
+        .read_dword("EnableControlledFolderAccess")
+        .map(|v| v == 1)
 }
 
 fn classify_controlled_folder_access(
@@ -351,7 +288,8 @@ pub fn create_fallback_icon() -> HICON {
         bmi.bmiHeader.biCompression = BI_RGB;
 
         let mut bits: *mut std::ffi::c_void = null_mut();
-        let hbm_color = CreateDIBSection(null_mut(), &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        let hbm_color =
+            CreateDIBSection(null_mut(), &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
         if hbm_color.is_null() || bits.is_null() {
             return null_mut();
         }
@@ -418,7 +356,17 @@ pub fn create_badged_tray_icon(base_icon: HICON) -> HICON {
         if !mem_dc.is_null() {
             let old = SelectObject(mem_dc, hbm_color);
             if !base_icon.is_null() {
-                DrawIconEx(mem_dc, 0, 0, base_icon, SIZE, SIZE, 0, null_mut(), DI_NORMAL);
+                DrawIconEx(
+                    mem_dc,
+                    0,
+                    0,
+                    base_icon,
+                    SIZE,
+                    SIZE,
+                    0,
+                    null_mut(),
+                    DI_NORMAL,
+                );
             }
             SelectObject(mem_dc, old);
             DeleteDC(mem_dc);
@@ -459,10 +407,39 @@ pub fn create_badged_tray_icon(base_icon: HICON) -> HICON {
     }
 }
 
+/// Local date and time formatted for file names, e.g. `2026-12-28_14-30-05`.
+pub fn file_timestamp() -> String {
+    let mut now = unsafe { std::mem::zeroed() };
+    unsafe { GetLocalTime(&mut now) };
+    format_file_timestamp(&now)
+}
+
+fn format_file_timestamp(t: &SYSTEMTIME) -> String {
+    format!(
+        "{:04}-{:02}-{:02}_{:02}-{:02}-{:02}",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn formats_file_timestamp_with_zero_padding() {
+        let t = SYSTEMTIME {
+            wYear: 2026,
+            wMonth: 3,
+            wDayOfWeek: 0,
+            wDay: 7,
+            wHour: 9,
+            wMinute: 5,
+            wSecond: 1,
+            wMilliseconds: 0,
+        };
+        assert_eq!(format_file_timestamp(&t), "2026-03-07_09-05-01");
+    }
 
     #[test]
     fn classifies_controlled_folder_access_errors() {
@@ -514,11 +491,7 @@ mod tests {
             None
         ));
 
-        assert!(!classify_controlled_folder_access(
-            true,
-            &other,
-            Some(true)
-        ));
+        assert!(!classify_controlled_folder_access(true, &other, Some(true)));
     }
 
     #[test]
@@ -527,15 +500,13 @@ mod tests {
         let exe = Path::new(r"C:\Users\alice\AppData\Local\Programs\YASCT\yasct.exe");
         let err = Error::from_raw_os_error(2);
 
-        let (cfa_title, cfa_body) =
-            format_save_error_message(target, &err, true, Some(exe));
+        let (cfa_title, cfa_body) = format_save_error_message(target, &err, true, Some(exe));
         assert!(cfa_title.contains("bloqueado"));
         assert!(cfa_body.contains("Acesso Controlado a Pastas"));
         assert!(cfa_body.contains(&target.display().to_string()));
         assert!(cfa_body.contains(&exe.display().to_string()));
 
-        let (gen_title, gen_body) =
-            format_save_error_message(target, &err, false, Some(exe));
+        let (gen_title, gen_body) = format_save_error_message(target, &err, false, Some(exe));
         assert!(gen_title.contains("Erro ao salvar"));
         assert!(gen_body.contains(&target.display().to_string()));
         assert!(gen_body.contains(&err.to_string()));
