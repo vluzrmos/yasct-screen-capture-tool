@@ -27,7 +27,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Run unit and integration tests
-        run: cargo test
+        run: cargo test --locked
 
       - name: Resolve version
         id: version
@@ -50,7 +50,7 @@ jobs:
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Build release binary
-        run: cargo build --release --target x86_64-pc-windows-msvc
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
 
       - name: Prepare portable executable
         shell: pwsh
@@ -107,14 +107,17 @@ jobs:
             dist/yasct-setup-x64.exe
             dist/SHA256SUMS.txt
 
+  # Disabled until Microsoft approves the package in winget-pkgs. To enable it, create the
+  # repository variable WINGET_ENABLED with the value "true".
   publish-winget:
     name: Publish to winget
     needs: build-windows
-    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    if: vars.WINGET_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
     runs-on: ubuntu-latest
     steps:
       - name: Submit new version to winget-pkgs
-        uses: vedantmgoyal9/winget-releaser@main
+        # Pinned by commit: this action receives WINGET_TOKEN
+        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
         with:
           identifier: vluzrmos.YasctScreenCaptureTool
           release-tag: ${{ needs.build-windows.outputs.tag }}
