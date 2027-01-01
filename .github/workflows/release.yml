@@ -107,8 +107,8 @@ jobs:
             dist/yasct-setup-x64.exe
             dist/SHA256SUMS.txt
 
-  # Disabled until Microsoft approves the package in winget-pkgs. To enable it, create the
-  # repository variable WINGET_ENABLED with the value "true".
+  # Enabled by the repository variable WINGET_ENABLED. To pause publishing, set it to any value
+  # other than "true".
   publish-winget:
     name: Publish to winget
     needs: build-windows

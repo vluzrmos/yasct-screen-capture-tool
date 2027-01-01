@@ -182,7 +182,7 @@ Os dois comandos também rodam no GitHub Actions a cada push na `main` e em cada
 ├── installer/
 │   └── setup.iss            # Script Inno Setup do instalador Windows
 ├── winget/
-│   └── manifests/           # Manifestos do winget (publicação automática ainda desativada)
+│   └── manifests/           # Manifestos do winget (novas tags são enviadas pelo release.yml)
 ├── assets/
 │   ├── app.ico              # Ícone multi-resolução embutido no .exe
 │   ├── icon.png             # Ícone 256×256 para documentação
